@@ -363,6 +363,13 @@
     font-size: 1.05em;
   }
 
+  /* Side margins for full-width pages: they grow with the window, so content neither hugs the
+     edges on a laptop nor floats in a narrow column on a large display. */
+  .page-x {
+    padding-left: clamp(0.75rem, 6vw, 7rem);
+    padding-right: clamp(0.75rem, 6vw, 7rem);
+  }
+
   .line-clamp-2,
   .line-clamp-3,
   .line-clamp-4 {

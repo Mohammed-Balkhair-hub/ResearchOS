@@ -101,8 +101,8 @@ export default function TabIdeas() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-canvas">
-      <div className="shrink-0 border-b border-line bg-surface px-3 py-2">
-        <div className="mx-auto w-full max-w-[1600px] sm:px-2">
+      <div className="shrink-0 border-b border-line bg-surface py-2">
+        <div className="page-x mx-auto w-full max-w-[1760px]">
           <div className="grid max-w-xl grid-cols-3 gap-1 rounded-lg bg-surface-alt p-1" role="tablist" aria-label="Frontier sections">
             {tabs.map((t) => {
               const Icon = t.icon;
@@ -129,7 +129,7 @@ export default function TabIdeas() {
       </div>
 
       <div className="scroll-y min-h-0 flex-1" style={{ paddingBottom: 'var(--sab)' }}>
-        <div className="mx-auto w-full max-w-[1600px] px-3 py-4 sm:px-5">
+        <div className="page-x mx-auto w-full max-w-[1760px] py-4">
           {section === 'frontier' && <FrontierSection studies={studies ?? []} onStartStudy={startStudy} starting={starting} needsKey={needsKey} />}
 
           {section === 'studies' &&

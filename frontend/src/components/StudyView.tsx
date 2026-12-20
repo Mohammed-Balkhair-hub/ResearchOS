@@ -210,7 +210,7 @@ export default function StudyView({ studyId, onBack }: { studyId: string; onBack
           <button type="button" className="icon-btn icon-btn-sm -ml-1.5 shrink-0" onClick={onBack} aria-label="Back to all studies" title="All studies">
             <ArrowLeft size={16} aria-hidden="true" />
           </button>
-          <div className="flex min-w-0 flex-1 basis-72 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <div className="flex min-w-0 flex-1 basis-48 flex-wrap items-center gap-x-2.5 gap-y-1">
             <StudyTitle title={study.title} onSave={(title) => patchStudy({ title })} />
             {study.subproblem_name && study.subproblem_name !== study.title && (
               <span className="badge bg-surface-alt text-ink-2">{study.subproblem_name}</span>
@@ -233,8 +233,8 @@ export default function StudyView({ studyId, onBack }: { studyId: string; onBack
             <GapStatement text={study.gap} />
           </div>
         )}
-        <div className={`${WIDE} !px-1 sm:!px-2`}>
-          <div className="flex gap-1" role="tablist" aria-label="Study views">
+        <div className={WIDE}>
+          <div className="-mx-1.5 flex sm:-mx-4 sm:gap-1" role="tablist" aria-label="Study views">
             {SUBTABS.map((t) => {
               const Icon = t.icon;
               const on = tab === t.id;
@@ -245,7 +245,7 @@ export default function StudyView({ studyId, onBack }: { studyId: string; onBack
                   role="tab"
                   aria-selected={on}
                   onClick={() => go(t.id)}
-                  className={`tap-row flex min-h-[40px] flex-1 items-center justify-center gap-1.5 border-b-2 px-3 text-[13px] font-semibold sm:flex-none sm:px-4 ${
+                  className={`tap-row flex min-h-[40px] min-w-0 flex-1 items-center justify-center gap-1.5 border-b-2 px-1.5 text-[13px] font-semibold sm:flex-none sm:px-4 ${
                     on ? 'border-accent text-ink' : 'border-transparent text-ink-2 hover:text-ink'
                   }`}
                 >
@@ -333,7 +333,7 @@ function GapStatement({ text }: { text: string }) {
 }
 
 /** Study content uses the window's width (up to a generous cap) instead of a narrow centred column. */
-const WIDE = 'mx-auto w-full max-w-[1600px] px-3 sm:px-5';
+const WIDE = 'page-x mx-auto w-full max-w-[1760px]';
 
 function BackLink({ onBack, inline = false }: { onBack: () => void; inline?: boolean }) {
   return (
