@@ -135,7 +135,7 @@ function writeLS(key: string, value: string | null): void {
 function initialTheme(): ThemeMode {
   const attr = document.documentElement.getAttribute('data-theme');
   if (attr === 'light' || attr === 'dark') return attr;
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return readLS(LS_THEME) === 'dark' ? 'dark' : 'light'; // light unless the reader chose dark
 }
 
 const JOB_LABEL: Record<JobKind, string> = {
@@ -156,20 +156,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     document.documentElement.setAttribute('data-theme', theme);
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#081118' : '#194F6B');
   }, [theme]);
-  // Follow the system setting until the user picks a theme explicitly.
-  useEffect(() => {
-    const mql = window.matchMedia?.('(prefers-color-scheme: dark)');
-    if (!mql) return;
-    const onChange = () => {
-      if (!readLS(LS_THEME)) setTheme(mql.matches ? 'dark' : 'light');
-    };
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', onChange);
-      return () => mql.removeEventListener('change', onChange);
-    }
-    mql.addListener(onChange);
-    return () => mql.removeListener(onChange);
-  }, []);
   const toggleTheme = useCallback(() => {
     setTheme((prev) => {
       const next: ThemeMode = prev === 'dark' ? 'light' : 'dark';

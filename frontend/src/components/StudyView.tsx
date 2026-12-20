@@ -209,7 +209,7 @@ export default function StudyView({ studyId, onBack }: { studyId: string; onBack
             <div className="min-w-[14rem] flex-1">
               <BackLink onBack={onBack} inline />
               <StudyTitle title={study.title} onSave={(title) => patchStudy({ title })} />
-              {study.gap && study.gap !== study.title && <p className="mt-1 text-[13px] leading-relaxed text-ink-2">{study.gap}</p>}
+              {study.gap && study.gap !== study.title && <GapStatement text={study.gap} />}
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 {study.subproblem_name && <span className="badge bg-surface-alt text-ink-2">{study.subproblem_name}</span>}
                 {study.subproblem && <StageBadge stage={study.subproblem.stage} />}
@@ -303,6 +303,30 @@ export default function StudyView({ studyId, onBack }: { studyId: string; onBack
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * The gap in at most two lines. A study built from a whole sub-problem has a long statement, and
+ * shown in full it pushed the reading plan, notes and chat below the fold.
+ */
+function GapStatement({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const long = text.length > 170;
+  return (
+    <div className="mt-1">
+      <p className={`text-[13px] leading-relaxed text-ink-2 ${long && !open ? 'line-clamp-2' : ''}`}>{text}</p>
+      {long && (
+        <button
+          type="button"
+          className="mt-0.5 text-xs font-semibold text-link hover:underline"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+        >
+          {open ? 'Show less' : 'Show the full gap statement'}
+        </button>
+      )}
     </div>
   );
 }

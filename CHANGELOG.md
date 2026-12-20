@@ -4,6 +4,14 @@ All notable changes to ResearchOS are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-20
+
+### Changed
+
+- Light is now the default theme. Dark remains one click away and is remembered once chosen.
+- A study's header shows the gap statement in two lines with a "Show the full gap statement"
+  toggle, so the reading plan, notes and chat get the screen instead of the header.
+
 ## [0.2.0] - 2026-12-20
 
 ResearchOS no longer writes research ideas for you. It finds where a field is open, then helps you
@@ -69,5 +77,6 @@ First public release.
 - **Desktop apps** for macOS and Windows, a light and dark theme, and iPad access over the local
   network with PIN pairing.
 
+[0.2.1]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.1.0

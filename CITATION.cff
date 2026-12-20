@@ -5,7 +5,7 @@ type: software
 authors:
   - family-names: Balkhair
     given-names: Mohammed
-version: 0.2.0
+version: 0.2.1
 date-released: 2026-12-20
 license: AGPL-3.0-only
 repository-code: "https://github.com/Mohammed-Balkhair-hub/ResearchOS"

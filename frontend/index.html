@@ -15,13 +15,12 @@
     <meta name="format-detection" content="telephone=no" />
     <meta name="theme-color" content="#194F6B" />
     <script>
-      // Apply the saved (or system) theme before first paint so there is no flash.
+      // Apply the theme before first paint so there is no flash. Light is the default; dark is used
+      // only when the reader has chosen it with the toggle.
       (function () {
         var mode = null;
         try { mode = localStorage.getItem('ros.theme'); } catch (e) {}
-        if (mode !== 'light' && mode !== 'dark') {
-          mode = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-        }
+        if (mode !== 'dark') mode = 'light';
         document.documentElement.setAttribute('data-theme', mode);
         var meta = document.querySelector('meta[name="theme-color"]');
         if (meta) meta.setAttribute('content', mode === 'dark' ? '#081118' : '#194F6B');

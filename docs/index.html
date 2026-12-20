@@ -28,7 +28,7 @@
   }
   a { color: var(--marine); }
   a:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px solid var(--orange); outline-offset: 3px; border-radius: 6px; }
-  img { max-width: 100%; display: block; }
+  img { max-width: 100%; height: auto; display: block; }  /* height:auto keeps the aspect ratio when the width shrinks */
   .wrap { max-width: var(--max); margin: 0 auto; padding: 0 24px; }
   h1, h2, h3 { line-height: 1.2; margin: 0; letter-spacing: -0.01em; }
   h2 { font-size: clamp(26px, 3.2vw, 34px); }

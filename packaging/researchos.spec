@@ -66,7 +66,7 @@ if sys.platform == "darwin":
         bundle_identifier="app.researchos.desktop",
         info_plist={
             "CFBundleDisplayName": "ResearchOS",
-            "CFBundleShortVersionString": "0.2.0",
+            "CFBundleShortVersionString": "0.2.1",
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "11.0",
             # The window loads http://127.0.0.1:<port>; allow plain HTTP to loopback / the LAN only.
