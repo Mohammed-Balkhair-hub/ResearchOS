@@ -9,8 +9,9 @@ All notable changes to ResearchOS are recorded here. The format follows
 ### Changed
 
 - Light is now the default theme. Dark remains one click away and is remembered once chosen.
-- A study's header shows the gap statement in two lines with a "Show the full gap statement"
-  toggle, so the reading plan, notes and chat get the screen instead of the header.
+- A study's header is one compact row (title, stage, progress, actions) with the gap statement on
+  a single line that opens on click, so the reading plan, notes and chat get the screen.
+- Study, frontier and chat content use the window's width instead of a narrow centred column.
 
 ## [0.2.0] - 2026-12-20
 

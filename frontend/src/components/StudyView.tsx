@@ -203,32 +203,38 @@ export default function StudyView({ studyId, onBack }: { studyId: string; onBack
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-canvas">
+      {/* One compact row (title, state, actions), the gap on a single line, then the tabs:
+          the header stays out of the way so the plan, notes and chat get the screen. */}
       <header className="shrink-0 border-b border-line bg-surface">
-        <div className="mx-auto w-full max-w-5xl px-3 pb-2 pt-2 sm:px-4">
-          <div className="flex flex-wrap items-start gap-2">
-            <div className="min-w-[14rem] flex-1">
-              <BackLink onBack={onBack} inline />
-              <StudyTitle title={study.title} onSave={(title) => patchStudy({ title })} />
-              {study.gap && study.gap !== study.title && <GapStatement text={study.gap} />}
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                {study.subproblem_name && <span className="badge bg-surface-alt text-ink-2">{study.subproblem_name}</span>}
-                {study.subproblem && <StageBadge stage={study.subproblem.stage} />}
-                {total > 0 && (
-                  <span className="flex items-center gap-2 text-xs text-ink-2">
-                    <ProgressBar value={done / total} className="!h-1.5 w-24" />
-                    {done} of {total} read
-                  </span>
-                )}
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <ContextButton study={study} />
-              <StudyMenu study={study} onDelete={() => void remove()} />
-            </div>
+        <div className={`${WIDE} flex flex-wrap items-center gap-x-3 gap-y-1 pt-1.5`}>
+          <button type="button" className="icon-btn icon-btn-sm -ml-1.5 shrink-0" onClick={onBack} aria-label="Back to all studies" title="All studies">
+            <ArrowLeft size={16} aria-hidden="true" />
+          </button>
+          <div className="flex min-w-0 flex-1 basis-72 flex-wrap items-center gap-x-2.5 gap-y-1">
+            <StudyTitle title={study.title} onSave={(title) => patchStudy({ title })} />
+            {study.subproblem_name && study.subproblem_name !== study.title && (
+              <span className="badge bg-surface-alt text-ink-2">{study.subproblem_name}</span>
+            )}
+            {study.subproblem && <StageBadge stage={study.subproblem.stage} />}
+            {total > 0 && (
+              <span className="flex items-center gap-2 whitespace-nowrap text-xs text-ink-2">
+                <ProgressBar value={done / total} className="!h-1.5 w-20" />
+                {done} of {total} read
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <ContextButton study={study} />
+            <StudyMenu study={study} onDelete={() => void remove()} />
           </div>
         </div>
-        <div className="mx-auto w-full max-w-5xl px-1 sm:px-2">
-          <div className="grid grid-cols-4" role="tablist" aria-label="Study views">
+        {study.gap && study.gap !== study.title && (
+          <div className={WIDE}>
+            <GapStatement text={study.gap} />
+          </div>
+        )}
+        <div className={`${WIDE} !px-1 sm:!px-2`}>
+          <div className="flex gap-1" role="tablist" aria-label="Study views">
             {SUBTABS.map((t) => {
               const Icon = t.icon;
               const on = tab === t.id;
@@ -239,7 +245,7 @@ export default function StudyView({ studyId, onBack }: { studyId: string; onBack
                   role="tab"
                   aria-selected={on}
                   onClick={() => go(t.id)}
-                  className={`flex min-h-[44px] items-center justify-center gap-1.5 border-b-2 px-1 text-[13px] font-semibold ${
+                  className={`tap-row flex min-h-[40px] flex-1 items-center justify-center gap-1.5 border-b-2 px-3 text-[13px] font-semibold sm:flex-none sm:px-4 ${
                     on ? 'border-accent text-ink' : 'border-transparent text-ink-2 hover:text-ink'
                   }`}
                 >
@@ -254,7 +260,7 @@ export default function StudyView({ studyId, onBack }: { studyId: string; onBack
 
       <div className="relative min-h-0 flex-1">
         <div className="scroll-y absolute inset-0" hidden={tab !== 'plan'} style={{ paddingBottom: 'var(--sab)' }}>
-          <div className="mx-auto w-full max-w-5xl px-3 py-4 sm:px-4">
+          <div className={`${WIDE} py-4`}>
             <ReadingPlan
               study={study}
               onBuild={buildPlan}
@@ -281,7 +287,7 @@ export default function StudyView({ studyId, onBack }: { studyId: string; onBack
 
         {visited.has('notes') && (
           <div className="scroll-y absolute inset-0" hidden={tab !== 'notes'} style={{ paddingBottom: 'var(--sab)' }}>
-            <div className="mx-auto w-full max-w-4xl px-3 py-4 sm:px-4">
+            <div className={`${WIDE} py-4`}>
               <StudyNotes
                 study={study}
                 focusPaperId={tab === 'notes' ? notesFocus : null}
@@ -308,28 +314,26 @@ export default function StudyView({ studyId, onBack }: { studyId: string; onBack
 }
 
 /**
- * The gap in at most two lines. A study built from a whole sub-problem has a long statement, and
- * shown in full it pushed the reading plan, notes and chat below the fold.
+ * The gap on one line; click to read all of it. A study built from a whole sub-problem has a long
+ * statement, and shown in full it pushed the reading plan, notes and chat below the fold.
  */
 function GapStatement({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
-  const long = text.length > 170;
   return (
-    <div className="mt-1">
-      <p className={`text-[13px] leading-relaxed text-ink-2 ${long && !open ? 'line-clamp-2' : ''}`}>{text}</p>
-      {long && (
-        <button
-          type="button"
-          className="mt-0.5 text-xs font-semibold text-link hover:underline"
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
-        >
-          {open ? 'Show less' : 'Show the full gap statement'}
-        </button>
-      )}
-    </div>
+    <button
+      type="button"
+      className={`block w-full pb-0.5 pt-1 text-left text-xs leading-relaxed text-ink-2 hover:text-ink ${open ? '' : 'truncate'}`}
+      onClick={() => setOpen((v) => !v)}
+      aria-expanded={open}
+      title={open ? 'Collapse the gap statement' : 'Show the full gap statement'}
+    >
+      <span className="font-semibold text-ink">Gap:</span> {text}
+    </button>
   );
 }
+
+/** Study content uses the window's width (up to a generous cap) instead of a narrow centred column. */
+const WIDE = 'mx-auto w-full max-w-[1600px] px-3 sm:px-5';
 
 function BackLink({ onBack, inline = false }: { onBack: () => void; inline?: boolean }) {
   return (
@@ -361,7 +365,7 @@ function StudyTitle({ title, onSave }: { title: string; onSave: (title: string) 
     return (
       <input
         autoFocus
-        className="field mt-1 text-base font-semibold"
+        className="field min-w-[16rem] flex-1 text-base font-semibold"
         aria-label="Study title"
         maxLength={160}
         value={draft}
@@ -378,9 +382,9 @@ function StudyTitle({ title, onSave }: { title: string; onSave: (title: string) 
     );
   }
   return (
-    <h2 className="mt-0.5 flex items-start gap-1.5 text-base font-semibold leading-snug text-ink">
-      <span className="min-w-0">{title}</span>
-      <button type="button" className="icon-btn icon-btn-sm -mt-0.5 shrink-0" aria-label="Rename this study" title="Rename" onClick={() => setEditing(true)}>
+    <h2 className="flex min-w-0 max-w-full items-center gap-1 text-base font-semibold leading-snug text-ink">
+      <span className="min-w-0 truncate" title={title}>{title}</span>
+      <button type="button" className="icon-btn icon-btn-sm shrink-0" aria-label="Rename this study" title="Rename" onClick={() => setEditing(true)}>
         <Pencil size={13} aria-hidden="true" />
       </button>
     </h2>

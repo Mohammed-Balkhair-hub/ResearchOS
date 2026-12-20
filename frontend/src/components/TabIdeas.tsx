@@ -102,7 +102,7 @@ export default function TabIdeas() {
   return (
     <div className="flex h-full min-h-0 flex-col bg-canvas">
       <div className="shrink-0 border-b border-line bg-surface px-3 py-2">
-        <div className="mx-auto w-full max-w-5xl">
+        <div className="mx-auto w-full max-w-[1600px] sm:px-2">
           <div className="grid max-w-xl grid-cols-3 gap-1 rounded-lg bg-surface-alt p-1" role="tablist" aria-label="Frontier sections">
             {tabs.map((t) => {
               const Icon = t.icon;
@@ -129,7 +129,7 @@ export default function TabIdeas() {
       </div>
 
       <div className="scroll-y min-h-0 flex-1" style={{ paddingBottom: 'var(--sab)' }}>
-        <div className="mx-auto w-full max-w-5xl px-3 py-4 sm:px-4">
+        <div className="mx-auto w-full max-w-[1600px] px-3 py-4 sm:px-5">
           {section === 'frontier' && <FrontierSection studies={studies ?? []} onStartStudy={startStudy} starting={starting} needsKey={needsKey} />}
 
           {section === 'studies' &&
@@ -152,7 +152,7 @@ export default function TabIdeas() {
                 them, and your notes in one place. Start one from an open gap in the Frontier section.
               </EmptyState>
             ) : (
-              <ul className="grid gap-3 md:grid-cols-2">
+              <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {studies.map((st) => (
                   <li key={st.id}>
                     <StudyCard study={st} onOpen={() => openStudy(st.id)} />

@@ -161,7 +161,7 @@ export function ChatMessages({
       {messages.length === 0 && !pending ? (
         empty
       ) : (
-        <div className="mx-auto w-full max-w-3xl space-y-5 px-4 py-5">
+        <div className="mx-auto w-full max-w-[1600px] space-y-5 px-3 py-5 sm:px-5">
           {messages.map((m) => (
             <MessageBubble key={m.id} message={m} onOpenPaper={openPaper} actions={m.role === 'assistant' ? renderActions?.(m) : undefined} />
           ))}
@@ -200,7 +200,7 @@ export function MessageBubble({
   if (message.role === 'user') {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-brand px-4 py-2.5 text-[14px] leading-relaxed text-white dark:bg-brand-hover">
+        <div className="max-w-[75%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-brand px-4 py-2.5 text-[14px] leading-relaxed text-white dark:bg-brand-hover">
           {message.content}
         </div>
       </div>
@@ -307,7 +307,7 @@ export function ChatComposer({
 
   return (
     <div className="shrink-0 border-t border-line bg-surface" style={{ paddingBottom: 'var(--sab)' }}>
-      <form onSubmit={onSubmit} className="mx-auto w-full max-w-3xl px-3 py-2.5">
+      <form onSubmit={onSubmit} className="mx-auto w-full max-w-[1600px] px-3 py-2.5 sm:px-5">
         {error && (
           <div className="mb-2">
             <InlineError message={error} />
