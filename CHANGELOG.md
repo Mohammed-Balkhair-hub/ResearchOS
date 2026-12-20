@@ -4,6 +4,45 @@ All notable changes to ResearchOS are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-20
+
+ResearchOS no longer writes research ideas for you. It finds where a field is open, then helps you
+master the gap you choose.
+
+### Added
+
+- **Studies.** Pick an open aspect from the frontier scan (or type your own topic) and get a study
+  workspace for it:
+  - an **adaptive reading plan** built from a targeted search of that niche, screened against the
+    gap and staged as foundations, core methods, recent advances, evaluation and context. The plan
+    is as long as the niche needs, never more than 30 papers, and says why;
+  - a **matrix** of the plan's papers that you can edit by hand, cell by cell;
+  - **notes** per paper plus a synthesis, with optional AI drafts from the full text that never
+    overwrite what you wrote;
+  - a **tutor chat** grounded in the study's papers that explains a paper from its full text, with
+    one-click "save to notes";
+  - **Copy context for another assistant**: the gap, the sub-problem's measured state, the reading
+    list, per-paper facts and your notes as one Markdown brief;
+  - a **notebook export** (Markdown) and BibTeX.
+- **Reader tier.** Reading full PDFs into the matrix now has its own model setting, with a cheap
+  default for every provider, so a first run costs cents rather than dollars.
+- **Device pairing.** An iPad joins by scanning a QR code or typing a one-time code shown on the
+  computer. Each device gets its own token and can be removed individually.
+- Hand-edited matrix rows, which later extraction runs leave untouched.
+- After an update, new papers that belong in one of your studies are flagged for it.
+
+### Changed
+
+- The frontier scan stops after measuring sub-problems and their open aspects. It no longer
+  generates gap claims or ideas, which also makes it cheaper.
+- The four-digit-style PIN for iPad access is replaced by one-time pairing codes.
+
+### Removed
+
+- Automatically generated research gaps and their verification loop.
+- The Intel macOS installer: the PDF libraries no longer ship Intel wheels. Intel Macs run from
+  source.
+
 ## [0.1.0] - 2026-12-20
 
 First public release.
@@ -30,4 +69,5 @@ First public release.
 - **Desktop apps** for macOS and Windows, a light and dark theme, and iPad access over the local
   network with PIN pairing.
 
+[0.2.0]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.1.0

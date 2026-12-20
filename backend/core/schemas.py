@@ -18,7 +18,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 Stance = Literal["supporting", "contrasting", "extending", "mentioning"]
-JobKind = Literal["build", "update", "extract", "audit", "gaps", "critique"]
+JobKind = Literal["build", "update", "extract", "audit", "gaps", "critique", "study_plan", "study_notes"]
 
 
 # ───────────────────────────── Paper record ─────────────────────────────
@@ -164,11 +164,11 @@ class JobInfo(BaseModel):
 
 class DeltaAlert(BaseModel):
     severity: Literal["high", "medium", "info"]
-    kind: Literal["critique", "gap_overlap", "high_impact", "retraction", "cluster_shift"]
+    kind: Literal["critique", "study_update", "high_impact", "retraction", "cluster_shift"]
     title: str
     detail: str
     paper_id: str | None = None
-    gap_id: str | None = None
+    study_id: str | None = None
 
 
 class DeltaPaper(BaseModel):
@@ -216,7 +216,8 @@ class MatrixRow(BaseModel):
     authors_short: str = ""
     year: int | None = None
     cluster: int | None = None
-    source: Literal["fulltext", "abstract"] = "abstract"
+    source: Literal["fulltext", "abstract", "manual"] = "abstract"
+    edited: bool = False
     problem: str = ""
     method: str = ""
     key_contribution: str = ""
@@ -254,44 +255,6 @@ class PriorWork(BaseModel):
     source: Literal["arxiv", "openalex", "semantic_scholar", "workspace"] = "arxiv"
     paper_id: str | None = None
     overlap: str = ""
-
-
-class NoveltyCheck(BaseModel):
-    verdict: Literal["open", "partially_addressed", "likely_addressed", "unchecked"] = "unchecked"
-    rationale: str = ""
-    prior_work: list[PriorWork] = Field(default_factory=list)
-    checked_at: str | None = None
-
-
-class GapEvidence(BaseModel):
-    paper_id: str
-    title: str
-    note: str = ""
-
-
-GapType = Literal["unexplored", "contradiction", "methodological", "evaluation", "scaling", "transfer"]
-
-
-class ResearchGap(BaseModel):
-    id: str
-    title: str
-    description: str
-    gap_type: GapType = "unexplored"
-    evidence: list[GapEvidence] = Field(default_factory=list)
-    why_now: str = ""
-    proposed_approach: str = ""
-    first_experiment: str = ""
-    novelty: int = 3
-    feasibility: int = 3
-    impact: int = 3
-    novelty_check: NoveltyCheck = Field(default_factory=NoveltyCheck)
-    status: Literal["new", "saved", "dismissed", "ruled_out"] = "new"
-    created_at: str = ""
-    # Frontier scan (absent on gaps produced before it existed)
-    claim: str = ""
-    subproblem: dict | None = None
-    verification: dict | None = None
-    rank_score: float = 0.0
 
 
 class CritiqueWeakness(BaseModel):
@@ -405,42 +368,9 @@ class LLMCustomAnswers(BaseModel):
     answers: list[LLMCustomAnswer]
 
 
-class LLMGapEvidence(BaseModel):
-    n: int = Field(description="Paper number from the prompt")
-    note: str = Field(default="", description="What in this paper points to the gap")
-
-
-class LLMGap(BaseModel):
-    title: str = Field(description="Specific, at most 12 words")
-    description: str = Field(description="2-3 sentences: what is missing and why current work does not cover it")
-    gap_type: GapType = "unexplored"
-    evidence: list[LLMGapEvidence] = Field(default_factory=list)
-    why_now: str = ""
-    proposed_approach: str = ""
-    first_experiment: str = Field(default="", description="A concrete experiment runnable in about two weeks")
-    novelty: int = 3
-    feasibility: int = 3
-    impact: int = 3
-
-    @field_validator("novelty", "feasibility", "impact", mode="before")
-    @classmethod
-    def _one_to_five(cls, v: object) -> int:
-        return _clamp(v, 1, 5, 3)
-
-
-class LLMGapList(BaseModel):
-    gaps: list[LLMGap]
-
-
 class LLMOverlap(BaseModel):
     n: int = Field(description="Search result number from the prompt")
     overlap: str = Field(description="One line on how this work overlaps")
-
-
-class LLMNovelty(BaseModel):
-    verdict: Literal["open", "partially_addressed", "likely_addressed"]
-    rationale: str = ""
-    overlaps: list[LLMOverlap] = Field(default_factory=list)
 
 
 class LLMQueries(BaseModel):
@@ -498,52 +428,34 @@ class LLMSubfieldAssessment(BaseModel):
     crowded: bool = Field(default=False, description="True if many groups are publishing near-identical incremental variants")
 
 
-class LLMClaim(BaseModel):
-    title: str = Field(description="Specific, at most 12 words")
-    claim: str = Field(description="A precise, falsifiable statement of what has NOT been done, e.g. 'No published method does X under condition Y'. A single paper doing exactly this would refute it.")
-    why_it_matters: str = ""
-    gap_type: GapType = "unexplored"
-    evidence: list[LLMGapEvidence] = Field(default_factory=list)
-    proposed_approach: str = ""
-    first_experiment: str = Field(default="", description="A concrete experiment runnable in about two weeks")
-    kill_queries: list[str] = Field(default_factory=list, description="3 keyword queries (3-6 words) that would find a paper refuting the claim, each in a different vocabulary: how a paper that already did this would title itself")
-    novelty: int = 3
-    feasibility: int = 3
-    impact: int = 3
+# ── Studies: reading plan ──
 
-    @field_validator("novelty", "feasibility", "impact", mode="before")
-    @classmethod
-    def _one_to_five(cls, v: object) -> int:
-        return _clamp(v, 1, 5, 3)
+ReadingStage = Literal["foundations", "core", "frontier", "evaluation", "context"]
+ReadingDepth = Literal["deep", "read", "skim"]
 
 
-class LLMClaims(BaseModel):
-    claims: list[LLMClaim]
+class LLMPlanItem(BaseModel):
+    n: int = Field(description="Number of the candidate paper")
+    stage: ReadingStage = Field(description="foundations: what the niche builds on. core: the main methods and the state of the art. frontier: what the last 18 months changed. evaluation: benchmarks, surveys, critiques and negative results. context: adjacent work worth a skim.")
+    depth: ReadingDepth = Field(default="read", description="deep: study closely, it defines the niche. read: read properly. skim: read abstract, figures and conclusions.")
+    why: str = Field(description="One sentence: what the reader gets from this paper that no other paper on the plan gives")
+    look_for: str = Field(default="", description="One sentence: what to pay attention to while reading it, with respect to the gap")
 
 
-class LLMFinding(BaseModel):
-    n: int = Field(description="Search result number")
-    relation: Literal["solves", "partial", "adjacent"] = "adjacent"
-    note: str = Field(default="", description="One line: exactly what this work does relative to the claim")
+class LLMReadingPlan(BaseModel):
+    """A reading plan for mastering one research niche."""
+
+    items: list[LLMPlanItem] = Field(description="The papers to read, in reading order within each stage")
+    rationale: str = Field(description="2-3 sentences: why the plan has this many papers and what it covers")
+    not_covered: str = Field(default="", description="What was deliberately left out and why, or what the candidate list was missing")
 
 
-class LLMVerification(BaseModel):
-    """Verdict of an attempt to refute a claimed research gap."""
-
-    verdict: Literal["solved", "partially_solved", "open"]
-    solver_n: int = Field(default=0, description="Number of the result that solves it, 0 unless verdict is 'solved'")
-    findings: list[LLMFinding] = Field(default_factory=list, description="Only results that solve or partially address the claim")
-    note: str = Field(default="", description="2 sentences justifying the verdict")
-    residual_claim: str = Field(default="", description="If partially solved: the claim rewritten to cover only what is still not done. Empty otherwise.")
-    followup_queries: list[str] = Field(default_factory=list, description="Up to 2 further keyword queries that could still find a refuting paper this search missed; empty if the search was exhaustive")
-
-
-class LLMGapImpactItem(BaseModel):
-    gap_n: int
+class LLMStudyImpactItem(BaseModel):
+    study_n: int
     paper_n: int
-    relation: Literal["addresses", "partially", "none"]
+    relevant: bool = False
     note: str = ""
 
 
-class LLMGapImpact(BaseModel):
-    items: list[LLMGapImpactItem] = Field(default_factory=list)
+class LLMStudyImpact(BaseModel):
+    items: list[LLMStudyImpactItem] = Field(default_factory=list)

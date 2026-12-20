@@ -3,7 +3,7 @@
 Ingestion   async download (open-access URL → arXiv) → Markdown via pymupdf4llm (or marker-pdf when
             enabled and installed) → heading-aware chunks in an FTS5 index. Files and chunks are
             stored per paper, not per workspace, so a paper is fetched and parsed once ever.
-Extraction  one workhorse-tier call per paper returns a validated MatrixRow; custom question
+Extraction  one reader-tier call per paper returns a validated MatrixRow; custom question
             columns are answered in a second, smaller call only for the columns still missing.
             Papers without an accessible PDF fall back to an abstract-only row (flagged as such)
             on the lite tier.
@@ -102,7 +102,10 @@ def _to_markdown(pdf_path: Path, parser: str) -> str:
                 return text
         except Exception:
             pass  # fall back to the default parser
-    import pymupdf
+    try:
+        import pymupdf
+    except ImportError:  # PyMuPDF before 1.24.3 is importable only under its historical name
+        import fitz as pymupdf
     import pymupdf4llm
 
     try:
@@ -261,7 +264,7 @@ async def _extract_one(ctx: RunContext, paper: dict, columns: list[CustomColumn]
     markdown = read_markdown(paper["id"]) if paper["pdf_status"] == "parsed" else ""
     if markdown:
         text, trimmed = body_text(markdown)
-        source, tier = "fulltext", "workhorse"
+        source, tier = "fulltext", "reader"
     else:
         text, trimmed = (paper.get("abstract") or paper.get("tldr") or ""), False
         source, tier = "abstract", "lite"
@@ -277,7 +280,9 @@ async def _extract_one(ctx: RunContext, paper: dict, columns: list[CustomColumn]
     data = dict(existing or {})
     data.setdefault("custom", {})
     # Re-extract when we now have full text for a row that was built from the abstract.
-    needs_base = existing is None or (existing.get("source") == "abstract" and source == "fulltext")
+    # ...unless the reader has edited the row by hand: their wording is never overwritten.
+    edited = bool(existing and existing.get("edited"))
+    needs_base = existing is None or (existing.get("source") == "abstract" and source == "fulltext" and not edited)
     model = existing.get("model", "") if existing else ""
     if needs_base:
         row = await ctx.llm.structured(

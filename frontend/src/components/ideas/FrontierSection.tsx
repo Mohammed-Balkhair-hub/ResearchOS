@@ -1,0 +1,387 @@
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { BookOpenCheck, ChevronDown, Layers, PenLine, Radar, RefreshCw, Sparkles } from 'lucide-react';
+import { api, type FrontierData, type StudySummary, type Subproblem, type SubproblemPoint } from '../../api/client';
+import { BRAND } from '../../theme/tokens';
+import { errorMessage, relTime, truncate } from '../../lib/format';
+import { useApp } from '../../lib/store';
+import { EmptyState, ErrorState, LoadingState, Spinner } from '../../lib/ui';
+import { JobCard, PriorWorkList, STAGE, StageBadge } from './shared';
+
+export type StartStudy = (body: { subproblem_id?: string; focus?: string }) => Promise<void>;
+
+/**
+ * The frontier: the field split into sub-problems, each measured for maturity, with what is
+ * solved and what is still open. Every open aspect can become a study.
+ */
+export default function FrontierSection({
+  studies,
+  onStartStudy,
+  starting,
+  needsKey,
+}: {
+  studies: StudySummary[];
+  onStartStudy: StartStudy;
+  /** Key of the study being created (sub-problem id, optionally with the focus), or null. */
+  starting: string | null;
+  needsKey: ReactNode;
+}) {
+  const { currentId, workspace, settings, versions, job, startJob, cancelJob, reportError, openStudy } = useApp();
+  const [frontier, setFrontier] = useState<FrontierData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    if (!currentId) return;
+    try {
+      setFrontier(await api.getFrontier(currentId));
+      setError(null);
+    } catch (err) {
+      if ((err as { status?: number }).status === 401) reportError(err);
+      else setError(errorMessage(err));
+    }
+  }, [currentId, reportError]);
+
+  useEffect(() => {
+    setFrontier(null);
+    setError(null);
+  }, [currentId]);
+
+  useEffect(() => {
+    void load();
+  }, [load, versions.frontier]);
+
+  const llmReady = settings?.meta.llm_ready ?? true;
+  const noPapers = (workspace?.paper_count ?? 0) === 0;
+  const scanning = job?.kind === 'gaps';
+
+  if (error && !frontier) return <ErrorState title="Could not load the frontier" message={error} onRetry={() => void load()} />;
+  if (!frontier) return <LoadingState label="Loading the frontier…" />;
+
+  const scanned = frontier.subproblems.length > 0;
+
+  return (
+    <div className="space-y-4">
+      {scanning && (
+        <JobCard title="Scanning the frontier…" stage={job?.stage ?? ''} progress={job?.progress ?? 0} onCancel={() => void cancelJob()} />
+      )}
+
+      {!scanned ? (
+        scanning ? null : !llmReady ? (
+          needsKey
+        ) : (
+          <EmptyState
+            icon={<Radar size={24} aria-hidden="true" />}
+            title={noPapers ? 'Build the map before scanning the frontier' : 'The frontier has not been scanned yet'}
+            action={
+              !noPapers && (
+                <button type="button" className="btn btn-accent" disabled={job !== null} onClick={() => void startJob('gaps')}>
+                  <Sparkles size={16} aria-hidden="true" />
+                  Scan the frontier
+                </button>
+              )
+            }
+          >
+            {noPapers
+              ? 'The scan starts from the papers in the map, so the workspace needs papers first.'
+              : 'The scan splits the field into sub-problems, searches each one in depth and measures how settled it is: how much has been published, how fast that is growing, what is solved and what is still open. It finds the gaps; it does not write ideas for you. Pick a gap and you get a reading plan to master it. Expect a few minutes.'}
+          </EmptyState>
+        )
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="min-w-0 flex-1 text-[13px] leading-relaxed text-ink-2">
+              The scan finds where the field is open. It does not write ideas: pick a gap and study it.
+            </p>
+            {llmReady && (
+              <button type="button" className="btn btn-outline" disabled={job !== null} onClick={() => void startJob('gaps')}>
+                {scanning ? <Spinner size={15} /> : <RefreshCw size={15} aria-hidden="true" />}
+                {scanning ? 'Scanning…' : 'Scan again'}
+              </button>
+            )}
+          </div>
+          <FrontierPanel frontier={frontier} studies={studies} onStartStudy={onStartStudy} starting={starting} onOpenStudy={openStudy} />
+        </>
+      )}
+
+      <OwnTopic onStartStudy={onStartStudy} busy={starting === 'own'} />
+    </div>
+  );
+}
+
+function YearBars({ byYear, color }: { byYear: Record<string, number>; color: string }) {
+  const years = Object.keys(byYear).sort().slice(-6);
+  const max = Math.max(1, ...years.map((y) => byYear[y]));
+  if (years.length === 0) return <span className="text-[11px] text-ink-3">no yearly data</span>;
+  return (
+    <span
+      className="inline-flex h-6 items-end gap-0.5"
+      role="img"
+      aria-label={`Papers per year: ${years.map((y) => `${y}: ${byYear[y]}`).join(', ')}`}
+      title={years.map((y) => `${y}: ${byYear[y].toLocaleString()}`).join('  ·  ')}
+    >
+      {years.map((y) => (
+        <span key={y} className="w-1.5 rounded-sm" style={{ height: `${Math.max(8, (byYear[y] / max) * 100)}%`, background: color }} />
+      ))}
+    </span>
+  );
+}
+
+function FrontierPanel({
+  frontier,
+  studies,
+  onStartStudy,
+  starting,
+  onOpenStudy,
+}: {
+  frontier: FrontierData;
+  studies: StudySummary[];
+  onStartStudy: StartStudy;
+  starting: string | null;
+  onOpenStudy: (id: string) => void;
+}) {
+  const frontierCount = frontier.subproblems.filter((sp) => sp.is_frontier).length;
+  const openCount = frontier.subproblems.reduce((n, sp) => n + sp.open.length, 0);
+  return (
+    <section className="card overflow-hidden" aria-label="Field frontier">
+      <header className="flex items-start gap-2 px-3 py-2.5">
+        <Layers size={16} className="mt-0.5 shrink-0 text-ink-2" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm font-semibold text-ink">Where the field is still open</h2>
+          <p className="text-xs leading-relaxed text-ink-2">
+            {frontier.subproblems.length} sub-problems measured, {frontierCount} on the frontier, {openCount} open gap{openCount === 1 ? '' : 's'}
+            {frontier.updated_at ? ` · scanned ${relTime(frontier.updated_at)}` : ''}. Open a sub-problem, pick a gap, and study it.
+          </p>
+        </div>
+      </header>
+      <ul className="border-t border-line">
+        {frontier.subproblems.map((sp, i) => (
+          <SubproblemRow key={sp.id} sub={sp} initiallyOpen={i === 0} studies={studies} onStartStudy={onStartStudy} starting={starting} onOpenStudy={onOpenStudy} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function SubproblemRow({
+  sub,
+  initiallyOpen,
+  studies,
+  onStartStudy,
+  starting,
+  onOpenStudy,
+}: {
+  sub: Subproblem;
+  initiallyOpen: boolean;
+  studies: StudySummary[];
+  onStartStudy: StartStudy;
+  starting: string | null;
+  onOpenStudy: (id: string) => void;
+}) {
+  const { openPaper, job } = useApp();
+  const [open, setOpen] = useState(initiallyOpen);
+  const stage = STAGE[sub.stage] ?? STAGE.maturing;
+  const size = sub.total_papers === null ? 'size unknown' : `${sub.total_papers.toLocaleString()} paper${sub.total_papers === 1 ? '' : 's'}`;
+  const mine = studies.filter((st) => st.subproblem_name === sub.name);
+  const studyFor = (focus: string | null) => mine.find((st) => (focus === null ? st.gap !== '' && !sub.open.some((o) => o.point === st.gap) : st.gap === focus));
+  const wholeStudy = studyFor(null);
+  const busy = starting !== null;
+
+  return (
+    <li className="border-t border-line first:border-t-0">
+      <button
+        type="button"
+        className="tap-row flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-surface-alt"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+      >
+        <ChevronDown size={14} className={`shrink-0 text-ink-3 transition-transform ${open ? '' : '-rotate-90'}`} aria-hidden="true" />
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="text-sm font-semibold text-ink">{sub.name}</span>
+            {sub.is_frontier && (
+              <span className="badge" style={{ background: `${BRAND.accent}26`, color: 'rgb(var(--c-ink))', boxShadow: `inset 0 0 0 1px ${BRAND.accent}80` }}>
+                Frontier
+              </span>
+            )}
+          </span>
+          <span className="mt-0.5 block text-xs text-ink-2">
+            {size}
+            {sub.growth !== null && ` · ×${sub.growth >= 10 ? Math.round(sub.growth) : sub.growth.toFixed(1)} in two years`}
+            {` · ${sub.open.length} open gap${sub.open.length === 1 ? '' : 's'}`}
+          </span>
+        </span>
+        <span className="hidden shrink-0 sm:block">
+          <YearBars byYear={sub.by_year} color={stage.color} />
+        </span>
+        <StageBadge stage={sub.stage} />
+      </button>
+
+      {open && (
+        <div className="space-y-4 px-3 pb-4 pl-9">
+          <div className="space-y-1.5">
+            <p className="text-[13px] leading-relaxed text-ink-2">{sub.definition}</p>
+            {sub.summary && <p className="text-[13px] leading-relaxed text-ink">{sub.summary}</p>}
+            <p className="text-xs text-ink-3">
+              Measured from papers matching <code className="rounded bg-surface-alt px-1 py-0.5 text-ink-2">{sub.core_query}</code>
+              {sub.surveys > 0 && ` · ${sub.surveys} survey or benchmark paper${sub.surveys === 1 ? '' : 's'} among the top results`}
+              {sub.crowded && ' · many near-identical variants'}
+            </p>
+          </div>
+
+          <div>
+            <div className="section-title mb-1.5 flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full" style={{ background: BRAND.accent }} aria-hidden="true" />
+              Open gaps
+            </div>
+            {sub.open.length === 0 ? (
+              <p className="text-xs text-ink-3">No open aspect was identified in this sub-problem.</p>
+            ) : (
+              <ul className="space-y-2">
+                {sub.open.map((pt, i) => {
+                  const existing = studyFor(pt.point);
+                  const key = `${sub.id}:${pt.point}`;
+                  return (
+                    <li key={i} className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg border border-line p-2.5">
+                      <div className="min-w-[12rem] flex-1">
+                        <p className="text-[13px] leading-snug text-ink">{pt.point}</p>
+                        <PointSource point={pt} onOpenPaper={openPaper} />
+                      </div>
+                      {existing ? (
+                        <button type="button" className="btn btn-outline shrink-0" onClick={() => onOpenStudy(existing.id)}>
+                          <BookOpenCheck size={15} aria-hidden="true" />
+                          Open study
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-accent shrink-0"
+                          disabled={busy}
+                          title={job ? 'The study is created now; its reading plan starts when the running job finishes.' : undefined}
+                          onClick={() => void onStartStudy({ subproblem_id: sub.id, focus: pt.point })}
+                        >
+                          {starting === key ? <Spinner size={15} /> : <BookOpenCheck size={15} aria-hidden="true" />}
+                          Study this gap
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
+          <div>
+            <div className="section-title mb-1.5 flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full" style={{ background: BRAND.green }} aria-hidden="true" />
+              Already solved
+            </div>
+            {sub.solved.length === 0 ? (
+              <p className="text-xs text-ink-3">Nothing was identified as convincingly solved.</p>
+            ) : (
+              <ul className="space-y-1.5">
+                {sub.solved.map((pt, i) => (
+                  <li key={i} className="text-[13px] leading-snug text-ink">
+                    {pt.point}
+                    <PointSource point={pt} onOpenPaper={openPaper} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {sub.key_papers.length > 0 && (
+            <div>
+              <div className="section-title mb-1.5">Key papers</div>
+              <PriorWorkList items={sub.key_papers.slice(0, 4)} />
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+            {wholeStudy ? (
+              <button type="button" className="btn btn-outline" onClick={() => onOpenStudy(wholeStudy.id)}>
+                <BookOpenCheck size={15} aria-hidden="true" />
+                Open the study of this sub-problem
+              </button>
+            ) : (
+              <button type="button" className="btn btn-outline" disabled={busy} onClick={() => void onStartStudy({ subproblem_id: sub.id })}>
+                {starting === sub.id ? <Spinner size={15} /> : <BookOpenCheck size={15} aria-hidden="true" />}
+                Study this sub-problem
+              </button>
+            )}
+            <span className="text-xs text-ink-3">Covers the whole sub-problem rather than one gap.</span>
+          </div>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function PointSource({ point, onOpenPaper }: { point: SubproblemPoint; onOpenPaper: (id: string | null) => void }) {
+  const paper = point.paper;
+  if (!paper) return null;
+  if (paper.paper_id) {
+    return (
+      <button type="button" className="mt-0.5 block text-left text-xs text-link hover:underline" onClick={() => onOpenPaper(paper.paper_id)}>
+        {truncate(paper.title, 90)}
+      </button>
+    );
+  }
+  if (paper.url) {
+    return (
+      <a href={paper.url} target="_blank" rel="noopener noreferrer" className="mt-0.5 block text-xs text-link hover:underline">
+        {truncate(paper.title, 90)}
+      </a>
+    );
+  }
+  return <span className="mt-0.5 block text-xs text-ink-3">{truncate(paper.title, 90)}</span>;
+}
+
+/** A study does not have to come from the scan: any topic or question can be studied. */
+function OwnTopic({ onStartStudy, busy }: { onStartStudy: StartStudy; busy: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [focus, setFocus] = useState('');
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const text = focus.trim();
+    if (text.length < 12) return;
+    await onStartStudy({ focus: text });
+    setFocus('');
+    setOpen(false);
+  };
+  if (!open) {
+    return (
+      <button type="button" className="tap-row flex items-center gap-2 text-[13px] font-medium text-ink-2 hover:text-ink" onClick={() => setOpen(true)}>
+        <PenLine size={15} aria-hidden="true" />
+        Study your own topic instead
+      </button>
+    );
+  }
+  return (
+    <form onSubmit={submit} className="card p-4">
+      <label htmlFor="own-topic" className="flex items-center gap-2 text-sm font-semibold text-ink">
+        <PenLine size={16} aria-hidden="true" />
+        Study your own topic
+      </label>
+      <p className="mt-1 text-[13px] leading-relaxed text-ink-2">
+        Describe the gap or niche you want to master. You get a reading plan for it, exactly as for a gap from the scan.
+      </p>
+      <textarea
+        id="own-topic"
+        className="field mt-3 min-h-[84px] resize-y"
+        placeholder="For example: reconstructing dynamic scenes from a single moving camera with Gaussian splatting"
+        maxLength={600}
+        value={focus}
+        onChange={(e) => setFocus(e.target.value)}
+        autoFocus
+      />
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+        <button type="button" className="btn btn-ghost" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+        <button type="submit" className="btn btn-accent" disabled={busy || focus.trim().length < 12}>
+          {busy ? <Spinner size={15} /> : <BookOpenCheck size={15} aria-hidden="true" />}
+          Start the study
+        </button>
+      </div>
+    </form>
+  );
+}

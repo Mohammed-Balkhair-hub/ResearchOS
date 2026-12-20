@@ -21,7 +21,7 @@ sys.path.insert(0, str(BACKEND / "tests"))
 _tmp = tempfile.mkdtemp(prefix="researchos-test-")
 os.environ["RESEARCHOS_DATA_DIR"] = _tmp
 
-from core import config, frontier, graph_auditor, pdf_extractor, pipeline, query_builder  # noqa: E402
+from core import config, frontier, graph_auditor, pairing, pdf_extractor, pipeline, query_builder, study  # noqa: E402
 from core.db import Database  # noqa: E402
 from core.llm_client import LLMClient, LLMError, _Reply, extract_json  # noqa: E402
 from core.runtime import RunContext  # noqa: E402
@@ -146,10 +146,62 @@ def test_settings_secrets_are_masked_and_preserved():
     assert config.load_settings().api_keys["anthropic"] == "sk-ant-secret-1234"
     config.update_settings({"api_keys": {"anthropic": ""}})
     assert config.load_settings().api_keys["anthropic"] == ""
-    token = config.session_token(config.load_settings())
-    assert config.token_valid(config.load_settings(), token)
-    config.update_settings({"lan_pin": "4821"})
-    assert not config.token_valid(config.load_settings(), token)  # changing the PIN revokes paired devices
+    # The paired-device list can never be written through the settings API, nor read from it.
+    config.update_settings({"devices": [{"id": "x", "name": "attacker", "token_hash": "0" * 64}]})
+    assert config.load_settings().devices == [] and "devices" not in config.public_settings(config.load_settings())
+
+
+def test_settings_from_before_the_reader_tier_get_their_providers_cheap_model():
+    import json
+
+    config.reset_cache()
+    config.settings_path().write_text(json.dumps({
+        "provider": "openrouter", "api_keys": {"openrouter": "sk-or-key-123456789"}, "lan_pin": "123456",
+        "models": {"lite": "google/gemini-3.1-flash-lite", "workhorse": "anthropic/claude-sonnet-5.5", "reasoning": "anthropic/claude-opus-5.5"},
+    }))
+    settings = config.load_settings()
+    assert settings.models.reader == "google/gemini-3.1-flash-lite"  # not another provider's default
+    assert settings.models.workhorse == "anthropic/claude-sonnet-5.5" and settings.api_keys["openrouter"].endswith("6789")
+    # Every preset puts a cheap model on the tier that reads full PDFs.
+    for preset in config.PRESETS.values():
+        price = config.price_for(preset["models"]["reader"])
+        assert price is not None and price[0] <= 0.30, preset["label"]
+    config.reset_cache()
+    config.settings_path().unlink()
+
+
+def test_pairing_codes_work_once_and_devices_are_revocable_one_by_one():
+    config.reset_cache()
+    config.set_devices([])
+    pairing.reset_for_tests()
+    code, _ = pairing.current_code()
+    assert len(code) == 8 and pairing.display(code)[4] == "-"
+    with pytest.raises(pairing.PairingError) as wrong:
+        pairing.pair("AAAA-AAAA", "iPad", "10.0.0.7")
+    assert wrong.value.status == 401
+    ipad = pairing.pair(pairing.display(code).lower(), "  My   iPad ", "10.0.0.7")  # typed with a dash, in lower case
+    assert pairing.token_valid(ipad) and not pairing.token_valid("guess") and not pairing.token_valid("")
+    with pytest.raises(pairing.PairingError):  # the same code cannot pair a second device
+        pairing.pair(code, "Someone else", "10.0.0.8")
+    second_code, _ = pairing.current_code()
+    assert second_code != code
+    laptop = pairing.pair(second_code, "Laptop", "10.0.0.9")
+    listed = pairing.devices()
+    assert [d["name"] for d in listed] == ["Laptop", "My iPad"] and all("token_hash" not in d for d in listed)
+    assert all(len(d["token_hash"]) == 64 and ipad not in d["token_hash"] for d in config.load_settings().devices)  # only hashes at rest
+    assert pairing.revoke(listed[1]["id"]) and not pairing.token_valid(ipad) and pairing.token_valid(laptop)
+    # Guessing is throttled: after three wrong codes the address is locked out, even for the right code.
+    pairing.reset_for_tests()
+    good, _ = pairing.current_code()
+    for _ in range(3):
+        with pytest.raises(pairing.PairingError):
+            pairing.pair("ZZZZZZZZ", "x", "10.0.0.66")
+    with pytest.raises(pairing.PairingError) as locked:
+        pairing.pair(good, "x", "10.0.0.66")
+    assert locked.value.status == 429
+    assert pairing.token_valid(pairing.pair(good, "Other device", "10.0.0.67"))  # other addresses are unaffected
+    assert pairing.info(["http://192.168.1.20:8787"])["qr_svg"].startswith("<svg") and pairing.info([])["qr_svg"] == ""
+    config.set_devices([])
 
 
 def test_prices_resolve_by_longest_prefix():
@@ -353,46 +405,155 @@ def test_build_then_incremental_update_does_no_duplicate_work(db):
     config.update_settings({"run_budget_usd": 2.0, "max_pdf_papers": 20})
 
 
-def test_gaps_and_critique_produce_valid_records(db):
+def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
     config.reset_cache()
+    config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
     llm, sources = FakeLLM(db), FakeSources()
     wid = db.create_workspace("t", "sparse autoencoders interpretability", "", {"max_seeds": 8, "max_nodes": 20})
     ctx, _ = _ctx(db, llm, sources, wid, "build")
     asyncio.run(pipeline.run_build(ctx, {"skip_audit": True, "skip_extract": True}))
 
+    # The frontier scan measures sub-problems and stops: it writes no ideas.
     ctx, events = _ctx(db, llm, sources, wid, "gaps")
     asyncio.run(pipeline.run_gaps(ctx, {}))
-    # The field was decomposed, each sub-problem measured, and only some declared frontier.
     subs = db.subproblems(wid)
     assert len(subs) == 3 and all(s["is_frontier"] for s in subs)  # none is saturated, all have open aspects
     assert all(s["stage"] in ("emerging", "growing", "maturing", "saturated") and 0 <= s["maturity"] <= 1 for s in subs)
-    assert all(s["open"] and s["key_papers"] for s in subs if s["is_frontier"])
+    assert all(s["open"] and s["key_papers"] for s in subs)
     assert [s["frontier_score"] for s in subs] == sorted((s["frontier_score"] for s in subs), reverse=True)
-    # Every proposed gap went through the refutation loop; none is shown unverified.
-    gaps = db.gaps(wid)
-    assert len(gaps) == 6 and all(g["verification"] and g["subproblem"]["name"].startswith("Synthetic Sub-Problem") for g in gaps)
-    ruled_out = [g for g in gaps if g["status"] == "ruled_out"]
-    kept = [g for g in gaps if g["status"] == "new"]
-    assert len(ruled_out) == 3 and len(kept) == 3
-    for g in ruled_out:  # killed by a specific paper, and that paper is on record
-        assert g["verification"]["status"] == "ruled_out" and g["verification"]["solved_by"]["title"]
-        assert g["novelty_check"]["verdict"] == "likely_addressed"
-    for g in kept:  # partly solved → narrowed to the residual, then checked again
-        v = g["verification"]
-        assert v["status"] == "refined" and "narrowed" in g["claim"] and "NARROW" in g["original_claim"]
-        assert [r["verdict"] for r in v["rounds"]] == ["partially_solved", "open"] and v["screened"] > 0
-        assert g["novelty_check"]["verdict"] == "partially_addressed" and g["novelty_check"]["prior_work"]
-    assert db.workspace_stats(wid)["gaps"] == 3  # ruled-out candidates are not counted as gaps
     assert {"type": "gaps_updated"} in events
-    assert {"frontier_decompose", "frontier_assess", "frontier_claims", "frontier_verify"} <= set(llm.calls)
+    assert {"frontier_decompose", "frontier_assess"} <= set(llm.calls)
+    assert not {"frontier_claims", "frontier_verify", "idea_critique"} & set(llm.calls)
 
+    # The reader picks one open aspect and gets a study.
+    sub = subs[0]
+    sid = study.create(db, wid, sub["id"], sub["open"][0]["point"], None)
+    created = study.study_out(db, wid, sid)
+    assert created["gap"] == sub["open"][0]["point"] and created["subproblem_name"] == sub["name"] and not created["planned"]
+    whole = study.create(db, wid, sub["id"], None, None)
+    assert study.study_out(db, wid, whole)["title"] == sub["name"] and "open problems" in study.study_out(db, wid, whole)["gap"]
+    with pytest.raises(ValueError):
+        study.create(db, wid, None, "  ", None)
+
+    ctx, events = _ctx(db, llm, sources, wid, "study_plan")
+    asyncio.run(pipeline.run_study_plan(ctx, {"study_id": sid}))
+    planned = study.study_out(db, wid, sid)
+    count = len(planned["papers"])
+    assert planned["planned"] and 3 <= count <= study.MAX_PLAN and planned["candidates_considered"] >= count
+    assert planned["plan_rationale"] and planned["queries"] and all(p["why"] and p["stage"] in study.STAGES for p in planned["papers"])
+    order = [study.STAGES.index(p["stage"]) for p in planned["papers"]]
+    assert order == sorted(order)  # reading order goes stage by stage
+    in_map = {p["id"] for p in db.workspace_papers(wid)}
+    assert all(p["paper_id"] in in_map for p in planned["papers"])  # plan papers join the map
+    assert all(p["has_matrix"] for p in planned["papers"]) and {"type": "study_updated", "id": sid} in events
+    assert "matrix_extraction" in llm.calls and db.workspace_stats(wid)["studies"] == 2
+
+    # The reader's work survives a rebuilt plan.
+    first, second = planned["papers"][0]["paper_id"], planned["papers"][1]["paper_id"]
+    db.set_study_paper(sid, first, status="done", note="My own note.")
+    extra = db.upsert_paper(PaperRecord(title="A paper the reader added by hand, with a long title", doi="10.9/hand"))
+    db.add_study_paper(sid, extra, why="Added by hand.")
+    ctx, _ = _ctx(db, llm, sources, wid, "study_plan")
+    asyncio.run(pipeline.run_study_plan(ctx, {"study_id": sid}))
+    rebuilt = {p["paper_id"]: p for p in study.study_out(db, wid, sid)["papers"]}
+    assert rebuilt[first]["status"] == "done" and rebuilt[first]["note"] == "My own note."
+    assert rebuilt[extra]["added_by"] == "user"
+
+    # Drafted notes are appended below the reader's own, never over them.
+    ctx, _ = _ctx(db, llm, sources, wid, "study_notes")
+    asyncio.run(pipeline.run_study_notes(ctx, {"study_id": sid, "paper_ids": [first, second]}))
+    notes = {p["paper_id"]: p["note"] for p in study.study_out(db, wid, sid)["papers"]}
+    assert notes[first].startswith("My own note.") and "Draft notes" in notes[first] and "**Key idea**" in notes[second]
+
+    # A hand-edited matrix row is kept by later extraction runs.
+    db.edit_matrix_row(wid, first, {"method": "My wording of the method.", "custom": {"optimizer": "Adam"}})
+    ctx, _ = _ctx(db, llm, sources, wid, "extract")
+    asyncio.run(pipeline.run_extract(ctx, {"paper_ids": [first]}))
+    row = db.matrix_rows(wid)[first]
+    assert row["method"] == "My wording of the method." and row["edited"] and row["custom"]["optimizer"] == "Adam"
+
+    # Hand-off: one brief with the gap, the sub-problem's state, every paper and the reader's notes.
+    db.update_study(sid, overview_note="My synthesis: the field under-tests long sequences.")
+    pack = study.context_pack(db, wid, sid, "full")
+    text = pack["markdown"]
+    assert pack["papers"] == len(rebuilt) and pack["approx_tokens"] > 200
+    for expected in (planned["gap"], sub["name"], "Still open", "My synthesis: the field under-tests long sequences.",
+                     "My own note.", "My wording of the method.", "## Reading list", "How to use this brief"):
+        assert expected in text, expected
+    assert all(p["title"] in text for p in db.study_papers(sid))
+    compact = study.context_pack(db, wid, sid, "compact")
+    assert compact["approx_tokens"] < pack["approx_tokens"]
+    notebook = study.notebook_markdown(db, wid, sid)
+    assert "- [x] **1." in notebook and "## Notes by paper" in notebook and "## Comparison matrix" in notebook
+    assert study.context_pack(db, wid, "missing") is None
+
+    # The tutor chat is grounded in the study's papers and keeps its own thread.
+    from core.schemas import ChatScope
+    from core.synthesis_agents import chat_stream
+
+    async def ask(study_id):
+        return [e async for e in chat_stream(llm, db, wid, "Explain the state of the art for this gap.", ChatScope(), study_id)]
+
+    events = asyncio.run(ask(sid))
+    assert events[0]["type"] == "sources" and {s["paper_id"] for s in events[0]["sources"]} <= set(rebuilt)
+    assert events[-1]["type"] == "done" and "study_tutor" in llm.calls
+    assert len(db.chat_messages(wid, sid)) == 2 and db.chat_messages(wid) == [] and db.chat_messages(wid, whole) == []
+
+    # Stress-testing the reader's own idea still works.
     ctx, events = _ctx(db, llm, sources, wid, "critique")
     asyncio.run(pipeline.run_critique(ctx, {"idea": "Train sparse autoencoders on diffusion models and compare features across timesteps."}))
     critique = db.critiques(wid)[0]
     assert critique["verdict"] == "needs_work" and critique["closest_prior_work"] and critique["queries_used"]
-    assert any(e["type"] == "critique_done" for e in events)
     with pytest.raises(pipeline.PipelineError):
         asyncio.run(pipeline.run_critique(ctx, {"idea": "too short"}))
+
+    # After an update, a new paper that bears on a study is flagged for it.
+    sources.add_new(951, [p["openalex_id"] for p in db.workspace_papers(wid) if p["role"] == "seed"][:4])
+    db.update_workspace(wid, last_run_at=(date.today() - timedelta(days=1)).isoformat())
+    ctx, _ = _ctx(db, llm, sources, wid, "update")
+    report = asyncio.run(pipeline.run_update(ctx, {"skip_audit": True, "skip_extract": True}))
+    flagged = [a for a in report.alerts if a.kind == "study_update"]
+    assert flagged and flagged[0].study_id in (sid, whole) and flagged[0].paper_id
+
+    db.delete_study(wid, sid)
+    assert db.get_study(wid, sid) is None and db.chat_messages(wid, sid) == [] and first in {p["id"] for p in db.workspace_papers(wid)}
+    config.update_settings({"run_budget_usd": 2.0, "max_pdf_papers": 20})
+
+
+def test_a_reading_plan_is_as_long_as_the_niche_needs_and_never_over_the_ceiling(db):
+    """No target count: a thin niche gets a short plan, a rich one a long plan, capped at 30."""
+    config.reset_cache()
+
+    class Planner(FakeLLM):
+        take = 0
+
+        def _answer(self, schema, prompt, purpose):
+            if schema == "LLMReadingPlan":
+                nums = self._numbers(prompt)[: self.take]
+                return {"items": [{"n": n, "stage": "core", "depth": "read", "why": "w", "look_for": ""} for n in nums] + [{"n": 999, "stage": "core", "why": "out of range"}],
+                        "rationale": "r", "not_covered": ""}
+            return super()._answer(schema, prompt, purpose)
+
+    llm, sources = Planner(db), FakeSources()
+    for n in range(300, 360):  # a rich niche: sixty on-topic papers
+        sources.add_new(n, [])
+    wid = db.create_workspace("t", "sparse autoencoders interpretability", "", {})
+    sizes = {}
+    for take in (4, 45):
+        llm.take = take
+        sid = study.create(db, wid, None, "sparse autoencoders interpretability of new results", None)
+        ctx, _ = _ctx(db, llm, sources, wid, "study_plan")
+        asyncio.run(study.build_plan(ctx, sid, fetch=False))
+        sizes[take] = len(study.study_out(db, wid, sid)["papers"])
+    assert sizes[4] == 4 and sizes[45] == study.MAX_PLAN == 30
+
+    # Without a model there is still a plan, chosen by vocabulary match.
+    config.update_settings({"provider": "gemini", "api_keys": {"gemini": ""}})
+    sid = study.create(db, wid, None, "sparse autoencoders interpretability of new results", None)
+    ctx, _ = _ctx(db, LLMClient(db), sources, wid, "study_plan")
+    asyncio.run(study.build_plan(ctx, sid, fetch=False))
+    plain = study.study_out(db, wid, sid)
+    assert 1 <= len(plain["papers"]) <= 20 and "without a model" in plain["plan_rationale"]
 
 
 def test_maturity_separates_an_exploding_young_topic_from_a_settled_one():
@@ -445,36 +606,6 @@ def test_frontier_never_picks_a_saturated_or_unmeasurable_subproblem_over_a_youn
     assert subs["Young Line"]["is_frontier"] and subs["Young Line"]["momentum"] > 0.5
     # The misnamed one was re-measured with its alternative vocabulary instead of being called empty.
     assert subs["Misnamed Line"]["stats_query"] == "sparse autoencoders" and subs["Misnamed Line"]["total_papers"] == 900
-    assert all(g["subproblem"]["name"] != "Settled Line" for g in db.gaps(wid))
-
-
-def test_a_claim_nobody_refutes_is_verified_and_a_vague_solved_verdict_is_not_trusted(db):
-    config.reset_cache()
-
-    class Judge(FakeLLM):
-        script: list[dict] = []
-
-        def _answer(self, schema, prompt, purpose):
-            return self.script.pop(0) if schema == "LLMVerification" else super()._answer(schema, prompt, purpose)
-
-    llm, sources = Judge(db), FakeSources()
-    wid = db.create_workspace("t", "sparse autoencoders interpretability", "", {})
-    pool = [(db.upsert_paper(r), r) for r in list(sources.corpus.values())[:6]]
-    gap = {"id": "g1", "title": "A gap", "claim": "No published method does this specific thing.", "description": "", "status": "new",
-           "subproblem": {"id": "s", "name": "Sub", "stage": "growing"}}
-
-    llm.script = [{"verdict": "open", "solver_n": 0, "findings": [], "note": "Nothing does it.", "followup_queries": []}]
-    ctx, _ = _ctx(db, llm, sources, wid, "gaps")
-    asyncio.run(frontier.verify(ctx, gap, pool, ["sparse autoencoders interpretability"]))
-    assert gap["verification"]["status"] == "verified" and gap["status"] == "new" and gap["novelty_check"]["verdict"] == "open"
-    assert gap["verification"]["screened"] >= 6  # the sub-problem's own literature was screened, not only search hits
-
-    # "Solved" with no paper to point at is not evidence: the gap is not ruled out on that basis.
-    gap2 = {**gap, "id": "g2"}
-    llm.script = [{"verdict": "solved", "solver_n": 0, "findings": [], "note": "Surely someone did this.", "followup_queries": []}]
-    ctx, _ = _ctx(db, llm, sources, wid, "gaps")
-    asyncio.run(frontier.verify(ctx, gap2, pool, ["sparse autoencoders interpretability"]))
-    assert gap2["status"] == "new" and gap2["verification"]["solved_by"] is None and gap2["verification"]["rounds"][0]["verdict"] == "open"
 
 
 # ───────────────────────────── plain-language directions (no LLM) ─────────────────────────────
@@ -608,15 +739,86 @@ def test_api_guard_and_basic_routes():
     # …a DNS-rebinding page (loopback socket, foreign Host header) is refused…
     with TestClient(main.create_app(), base_url="http://evil.example", client=("127.0.0.1", 50000)) as rebinding:
         assert rebinding.get("/api/workspaces").status_code == 403
-    # …and in LAN mode a remote device needs the PIN-derived token.
-    config.update_settings({"lan_enabled": True, "lan_pin": "135790"})
-    with TestClient(main.create_app(bound_host="0.0.0.0"), base_url="http://192.168.1.5:8787", client=("192.168.1.9", 50000)) as remote:
+    # …and in LAN mode a remote device must pair with the one-time code shown on the computer.
+    config.update_settings({"lan_enabled": True})
+    config.set_devices([])
+    pairing.reset_for_tests()
+    app = main.create_app(bound_host="0.0.0.0")
+    with TestClient(app, base_url="http://127.0.0.1:8787", client=("127.0.0.1", 50000)) as local, \
+         TestClient(app, base_url="http://192.168.1.5:8787", client=("192.168.1.9", 50000)) as remote:
         assert remote.get("/api/health").json() == {"ok": True, "version": config.VERSION, "auth_required": True, "authed": False}
         assert remote.get("/api/workspaces").status_code == 401
-        assert remote.post("/api/auth/pin", json={"pin": "000000"}).status_code == 401
-        token = remote.post("/api/auth/pin", json={"pin": "135790"}).json()["token"]
-        assert remote.get("/api/workspaces", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+        assert remote.get("/api/pairing").status_code == 401  # the code is only visible on the computer itself
+        shown = local.get("/api/pairing").json()
+        assert shown["qr_svg"].startswith("<svg") and shown["urls"] and shown["devices"] == []
+        assert remote.post("/api/auth/pair", json={"code": "AAAA-AAAA", "device_name": "iPad"}).status_code == 401
+        token = remote.post("/api/auth/pair", json={"code": shown["code"], "device_name": "iPad"}).json()["token"]
+        auth = {"Authorization": f"Bearer {token}"}
+        assert remote.get("/api/workspaces", headers=auth).status_code == 200
+        assert remote.get("/api/health", headers=auth).json()["authed"] is True
+        # A paired device can use the app but cannot mint codes, list devices or revoke anyone.
+        assert remote.get("/api/pairing", headers=auth).status_code == 403
+        assert remote.post("/api/pairing/refresh", headers=auth).status_code == 403
+        devices = local.get("/api/pairing").json()["devices"]
+        assert [d["name"] for d in devices] == ["iPad"] and local.get("/api/pairing").json()["code"] != shown["code"]
+        assert local.delete(f"/api/pairing/devices/{devices[0]['id']}").json()["devices"] == []
+        assert remote.get("/api/workspaces", headers=auth).status_code == 401  # revoked
     config.update_settings({"lan_enabled": False})
+
+
+def test_study_routes_matrix_editing_and_exports_over_http():
+    from fastapi.testclient import TestClient
+
+    import main
+
+    config.reset_cache()
+    config.update_settings({"lan_enabled": False})
+    with TestClient(main.create_app(), base_url="http://127.0.0.1:8787", client=("127.0.0.1", 50000)) as c:
+        ws = c.post("/api/workspaces", json={"query": "graph neural networks for molecules"}).json()
+        base = f"/api/workspaces/{ws['id']}"
+        assert c.get(f"{base}/frontier").json() == {"subproblems": [], "updated_at": None}
+        assert c.post(f"{base}/studies", json={"focus": "x"}).status_code == 422
+        st = c.post(f"{base}/studies", json={"focus": "Message passing fails on long-range interactions in large molecules"}).json()
+        assert st["papers"] == [] and st["subproblem"] is None and not st["planned"]
+        assert [s["id"] for s in c.get(f"{base}/studies").json()] == [st["id"]]
+        assert c.get(f"{base}").json()["stats"]["studies"] == 1
+        sbase = f"{base}/studies/{st['id']}"
+        assert c.patch(sbase, json={"title": "Long-range GNNs", "overview_note": "## Synthesis\nNotes."}).json()["title"] == "Long-range GNNs"
+
+        # A paper already known to the library can be added to the plan by its ID.
+        db = c.app.state.db
+        pid = db.upsert_paper(PaperRecord(title="Neural Message Passing for Quantum Chemistry", year=2017, doi="10.5/mpnn",
+                                         authors=["Justin Gilmer", "Samuel Schoenholz"], venue="ICML", abstract="We reformulate existing models as message passing neural networks and report results on molecular property prediction."))
+        added = c.post(f"{sbase}/papers", json={"identifier": pid}).json()
+        assert [p["paper_id"] for p in added["papers"]] == [pid] and added["papers"][0]["added_by"] == "user"
+        assert pid in {n["id"] for n in c.get(f"{base}/graph").json()["nodes"]}
+        paper = c.patch(f"{sbase}/papers/{pid}", json={"status": "reading", "note": "Read section 3."}).json()
+        assert paper["status"] == "reading" and paper["note"] == "Read section 3."
+        assert c.patch(f"{sbase}/papers/{pid}", json={"status": "finished"}).status_code == 422
+        assert c.patch(f"{sbase}/papers/nope", json={"status": "done"}).status_code == 404
+
+        # The reader fills the matrix by hand.
+        row = c.patch(f"{base}/matrix/{pid}", json={"method": "Message passing", "datasets": ["QM9", " "], "custom": {"note": "x"}}).json()
+        assert row["source"] == "manual" and row["edited"] and row["datasets"] == ["QM9"] and row["custom"] == {"note": "x"}
+        assert c.get(f"{base}/matrix").json()["rows"][0]["method"] == "Message passing"
+
+        pack = c.get(f"{sbase}/context?detail=compact").json()
+        assert "Long-range GNNs" in pack["markdown"] and "Message passing" in pack["markdown"] and "Read section 3." in pack["markdown"]
+        notebook = c.get(f"{sbase}/export/notebook")
+        assert notebook.status_code == 200 and "attachment" in notebook.headers["content-disposition"] and "Gilmer & Schoenholz (2017)" in notebook.text
+        assert "@article{gilmer2017neural" in c.get(f"{sbase}/export/bibtex").text
+        assert c.get(f"{sbase}/export/pdf").status_code == 404
+
+        # Each study has its own chat thread, separate from the workspace's.
+        db.add_chat_message(ws["id"], "user", "in the study", [], None, st["id"])
+        db.add_chat_message(ws["id"], "user", "in the workspace", [], None)
+        assert [m["content"] for m in c.get(f"{base}/chat?study_id={st['id']}").json()] == ["in the study"]
+        assert [m["content"] for m in c.get(f"{base}/chat").json()] == ["in the workspace"]
+        assert c.delete(f"{base}/chat?study_id={st['id']}").status_code == 204 and len(c.get(f"{base}/chat").json()) == 1
+
+        assert c.post(f"{base}/jobs", json={"kind": "study_plan", "options": {"study_id": "missing"}}).status_code == 200  # fails inside the job, reported on the socket
+        assert c.delete(f"{sbase}/papers/{pid}").json()["papers"] == []
+        assert c.delete(sbase).status_code == 204 and c.get(sbase).status_code == 404
 
 
 def test_llm_errors_are_actionable():

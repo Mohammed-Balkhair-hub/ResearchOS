@@ -6,8 +6,8 @@ Packaged apps call:    serve(port=<free port>, on_ready=<open the window>)
 Security model
   * Default: bound to 127.0.0.1 only. Loopback requests are trusted, but the Host header must
     also be a loopback name (defeats DNS-rebinding from a web page).
-  * LAN mode (Settings → iPad access): bound to 0.0.0.0. Non-loopback clients must exchange the
-    PIN for a bearer token; PIN attempts are rate-limited per client address.
+  * LAN mode (Settings → iPad access): bound to 0.0.0.0. A non-loopback client must be paired:
+    it exchanges a one-time code shown on this computer for its own revocable token (core/pairing.py).
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ import json
 import os
 import re
 import sys
-import time
 import traceback
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -33,7 +32,7 @@ BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from core import config, graph_auditor, pdf_extractor, pipeline, synthesis_agents  # noqa: E402
+from core import config, graph_auditor, pairing, pdf_extractor, pipeline, study, synthesis_agents  # noqa: E402
 from core.db import Database, new_id, now_iso  # noqa: E402
 from core.discovery import Sources, SourceUnavailable  # noqa: E402
 from core.llm_client import LLMClient, LLMError  # noqa: E402
@@ -160,8 +159,9 @@ class Jobs:
 # ───────────────────────────── Request bodies ─────────────────────────────
 
 
-class PinBody(BaseModel):
-    pin: str
+class PairBody(BaseModel):
+    code: str = Field(min_length=4, max_length=24)
+    device_name: str = Field(default="", max_length=80)
 
 
 class TestBody(BaseModel):
@@ -203,17 +203,46 @@ class ColumnsBody(BaseModel):
 class ChatBody(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
     scope: ChatScope = Field(default_factory=ChatScope)
+    study_id: str | None = None
 
 
-class GapPatch(BaseModel):
-    status: str
+class StudyCreate(BaseModel):
+    subproblem_id: str | None = None
+    focus: str | None = Field(default=None, max_length=2000)
+    title: str | None = Field(default=None, max_length=140)
+
+
+class StudyPatch(BaseModel):
+    title: str | None = Field(default=None, max_length=140)
+    overview_note: str | None = Field(default=None, max_length=400_000)
+
+
+class StudyPaperPatch(BaseModel):
+    status: str | None = None
+    note: str | None = Field(default=None, max_length=400_000)
+    stage: str | None = None
+    depth: str | None = None
+
+
+class MatrixPatch(BaseModel):
+    problem: str | None = None
+    method: str | None = None
+    key_contribution: str | None = None
+    datasets: list[str] | None = None
+    metrics: list[str] | None = None
+    baselines: list[str] | None = None
+    results: str | None = None
+    limitations: str | None = None
+    future_work: str | None = None
+    code_url: str | None = None
+    custom: dict[str, str] | None = None
 
 
 # ───────────────────────────── App factory ─────────────────────────────
 
 
 def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -> FastAPI:
-    state: dict[str, Any] = {"pin_failures": {}, "restart": False, "server": None}
+    state: dict[str, Any] = {"restart": False, "server": None}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -255,8 +284,8 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
         settings = config.load_settings()
         if not (lan_active and settings.lan_enabled):
             return False, 403, "Remote access is disabled on this ResearchOS server."
-        if not config.token_valid(settings, token):
-            return False, 401, "Enter the PIN shown in ResearchOS → Settings → iPad access."
+        if not pairing.token_valid(token):
+            return False, 401, "Pair this device with the code shown in ResearchOS on the computer (Settings → iPad access)."
         return True, 200, ""
 
     def _token_from(request: Request) -> str:
@@ -271,7 +300,7 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
         if request.method == "OPTIONS" or not path.startswith("/api"):
             return await call_next(request)
         client = request.client.host if request.client else None
-        if path in ("/api/health", "/api/auth/pin") and client not in LOOPBACK:
+        if path in ("/api/health", "/api/auth/pair") and client not in LOOPBACK:
             if not (lan_active and config.load_settings().lan_enabled):
                 return JSONResponse({"detail": "Remote access is disabled on this ResearchOS server."}, status_code=403)
             return await call_next(request)
@@ -351,7 +380,8 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
     def matrix_row_out(p: dict, row: dict) -> dict:
         return {
             "paper_id": p["id"], "title": p["title"], "authors_short": Database.to_record(p).authors_short(), "year": p["year"],
-            "cluster": p["cluster"], "source": row.get("source") or "abstract",
+            "cluster": p["cluster"], "source": row.get("source") if row.get("source") in ("fulltext", "abstract", "manual") else "abstract",
+            "edited": bool(row.get("edited")),
             **{k: row.get(k) or "" for k in ("problem", "method", "key_contribution", "results", "limitations", "future_work", "code_url")},
             **{k: row.get(k) or [] for k in ("datasets", "metrics", "baselines")},
             "custom": row.get("custom") or {}, "model": row.get("model") or "", "extracted_at": row.get("extracted_at") or "",
@@ -421,22 +451,42 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
     async def health(request: Request) -> dict:
         client = request.client.host if request.client else None
         remote = client not in LOOPBACK
-        authed = not remote or config.token_valid(config.load_settings(), _token_from(request))
+        authed = not remote or pairing.token_valid(_token_from(request))
         return {"ok": True, "version": config.VERSION, "auth_required": remote, "authed": authed}
 
-    @app.post("/api/auth/pin")
-    async def auth_pin(body: PinBody, request: Request) -> dict:
+    @app.post("/api/auth/pair")
+    async def auth_pair(body: PairBody, request: Request) -> dict:
         client = (request.client.host if request.client else "") or "unknown"
-        fails, locked_until = state["pin_failures"].get(client, (0, 0.0))
-        if time.time() < locked_until:
-            raise HTTPException(429, f"Too many attempts. Try again in {int(locked_until - time.time()) + 1} seconds.")
-        settings = config.load_settings()
-        if body.pin.strip() != settings.lan_pin:
-            fails += 1
-            state["pin_failures"][client] = (fails, time.time() + min(300, 2 ** fails) if fails >= 3 else 0.0)
-            raise HTTPException(401, "Wrong PIN.")
-        state["pin_failures"].pop(client, None)
-        return {"token": config.session_token(settings)}
+        try:
+            return {"token": pairing.pair(body.code, body.device_name, client)}
+        except pairing.PairingError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+
+    def _local_only(request: Request) -> None:
+        """Pairing is managed from the computer itself; a paired tablet must not mint or revoke access."""
+        if (request.client.host if request.client else None) not in LOOPBACK:
+            raise HTTPException(403, "Devices are managed on the computer running ResearchOS.")
+
+    def _pairing_info(refresh: bool = False) -> dict:
+        urls = [f"http://{ip}:{port}" for ip in config.lan_addresses()] if lan_active else []
+        return pairing.info(urls, refresh)
+
+    @app.get("/api/pairing")
+    async def get_pairing(request: Request) -> dict:
+        _local_only(request)
+        return _pairing_info()
+
+    @app.post("/api/pairing/refresh")
+    async def refresh_pairing(request: Request) -> dict:
+        _local_only(request)
+        return _pairing_info(refresh=True)
+
+    @app.delete("/api/pairing/devices/{device_id}")
+    async def revoke_device(device_id: str, request: Request) -> dict:
+        _local_only(request)
+        if not pairing.revoke(device_id):
+            raise HTTPException(404, "Device not found.")
+        return _pairing_info()
 
     @app.post("/api/system/restart")
     async def restart() -> dict:
@@ -678,17 +728,31 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
         db().update_workspace(wid, config=cfg.model_dump())
         return matrix_out(wid)
 
+    @app.patch("/api/workspaces/{wid}/matrix/{pid}")
+    async def patch_matrix_row(wid: str, pid: str, body: MatrixPatch) -> dict:
+        ws_or_404(wid)
+        paper = db().workspace_paper(wid, pid)
+        if not paper:
+            raise HTTPException(404, "Paper not found in this workspace.")
+        patch = body.model_dump(exclude_none=True)
+        for key in ("datasets", "metrics", "baselines"):
+            if key in patch:
+                patch[key] = [item.strip() for item in patch[key] if item and item.strip()]
+        row = db().edit_matrix_row(wid, pid, patch)
+        app.state.hub.publish(wid, {"type": "matrix_updated"})
+        return matrix_row_out(paper, row)
+
     # ── chat ──────────────────────────────────────────────────────────────
 
     @app.get("/api/workspaces/{wid}/chat")
-    async def get_chat(wid: str) -> list[dict]:
+    async def get_chat(wid: str, study_id: str | None = None) -> list[dict]:
         ws_or_404(wid)
-        return db().chat_messages(wid)
+        return db().chat_messages(wid, study_id or None)
 
     @app.delete("/api/workspaces/{wid}/chat", status_code=204)
-    async def clear_chat(wid: str) -> Response:
+    async def clear_chat(wid: str, study_id: str | None = None) -> Response:
         ws_or_404(wid)
-        db().clear_chat(wid)
+        db().clear_chat(wid, study_id or None)
         return Response(status_code=204)
 
     @app.post("/api/workspaces/{wid}/chat")
@@ -696,10 +760,12 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
         ws_or_404(wid)
         if not llm().ready():
             raise HTTPException(400, "Chat needs an LLM API key. Add one in Settings.")
+        if body.study_id and not db().get_study(wid, body.study_id):
+            raise HTTPException(404, "Study not found.")
 
         async def events():
             try:
-                async for event in synthesis_agents.chat_stream(llm(), db(), wid, body.message.strip(), body.scope):
+                async for event in synthesis_agents.chat_stream(llm(), db(), wid, body.message.strip(), body.scope, body.study_id):
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             except Exception as exc:  # the response has started; report in-band
                 traceback.print_exc()
@@ -709,26 +775,131 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
         return StreamingResponse(events(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
 
-    # ── ideas ─────────────────────────────────────────────────────────────
-
-    @app.get("/api/workspaces/{wid}/gaps")
-    async def get_gaps(wid: str) -> list[dict]:
-        ws_or_404(wid)
-        return db().gaps(wid)
+    # ── frontier and studies ──────────────────────────────────────────────
 
     @app.get("/api/workspaces/{wid}/frontier")
     async def get_frontier(wid: str) -> dict:
         ws_or_404(wid)
         return {"subproblems": db().subproblems(wid), "updated_at": db().subproblems_updated_at(wid)}
 
-    @app.patch("/api/workspaces/{wid}/gaps/{gid}")
-    async def patch_gap(wid: str, gid: str, body: GapPatch) -> dict:
-        if body.status not in ("new", "saved", "dismissed"):
-            raise HTTPException(422, "status must be new, saved or dismissed")
-        if not db().get_gap(wid, gid):
-            raise HTTPException(404, "Gap not found.")
-        db().set_gap_status(wid, gid, body.status)
-        return db().get_gap(wid, gid)  # type: ignore[return-value]
+    def study_or_404(wid: str, sid: str) -> dict:
+        out = study.study_out(db(), wid, sid)
+        if out is None:
+            raise HTTPException(404, "Study not found.")
+        return out
+
+    def study_changed(wid: str, sid: str) -> None:
+        app.state.hub.publish(wid, {"type": "study_updated", "id": sid})
+
+    @app.get("/api/workspaces/{wid}/studies")
+    async def list_studies(wid: str) -> list[dict]:
+        ws_or_404(wid)
+        return [study.summary_out(row) for row in db().list_studies(wid)]
+
+    @app.post("/api/workspaces/{wid}/studies")
+    async def create_study(wid: str, body: StudyCreate) -> dict:
+        ws_or_404(wid)
+        try:
+            sid = study.create(db(), wid, body.subproblem_id, body.focus, body.title)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        study_changed(wid, sid)
+        return study_or_404(wid, sid)
+
+    @app.get("/api/workspaces/{wid}/studies/{sid}")
+    async def get_study(wid: str, sid: str) -> dict:
+        return study_or_404(wid, sid)
+
+    @app.patch("/api/workspaces/{wid}/studies/{sid}")
+    async def patch_study(wid: str, sid: str, body: StudyPatch) -> dict:
+        study_or_404(wid, sid)
+        fields = body.model_dump(exclude_none=True)
+        if "title" in fields:
+            fields["title"] = fields["title"].strip() or "Untitled study"
+        if fields:
+            db().update_study(sid, **fields)
+        return study_or_404(wid, sid)
+
+    @app.delete("/api/workspaces/{wid}/studies/{sid}", status_code=204)
+    async def delete_study(wid: str, sid: str) -> Response:
+        study_or_404(wid, sid)
+        db().delete_study(wid, sid)
+        study_changed(wid, sid)
+        return Response(status_code=204)
+
+    @app.patch("/api/workspaces/{wid}/studies/{sid}/papers/{pid}")
+    async def patch_study_paper(wid: str, sid: str, pid: str, body: StudyPaperPatch) -> dict:
+        current = study_or_404(wid, sid)
+        if not any(p["paper_id"] == pid for p in current["papers"]):
+            raise HTTPException(404, "That paper is not in this study.")
+        fields = body.model_dump(exclude_none=True)
+        if fields.get("status") not in (None, "todo", "reading", "done"):
+            raise HTTPException(422, "status must be todo, reading or done")
+        if fields.get("stage") not in (None, *study.STAGES):
+            raise HTTPException(422, "Unknown stage.")
+        if fields.get("depth") not in (None, "deep", "read", "skim"):
+            raise HTTPException(422, "Unknown depth.")
+        db().set_study_paper(sid, pid, **fields)
+        return next(p for p in study_or_404(wid, sid)["papers"] if p["paper_id"] == pid)
+
+    @app.post("/api/workspaces/{wid}/studies/{sid}/papers")
+    async def add_study_paper(wid: str, sid: str, body: AddPaperBody) -> dict:
+        study_or_404(wid, sid)
+        identifier = body.identifier.strip()
+        pid = identifier if db().get_paper(identifier) else None
+        if pid is None:
+            sources = Sources()
+            try:
+                rec = await sources.resolve(identifier)
+            except SourceUnavailable as exc:
+                raise HTTPException(503, str(exc)) from exc
+            finally:
+                await sources.aclose()
+            if rec is None:
+                raise HTTPException(404, "No paper found for that DOI, arXiv ID or title.")
+            pid = db().upsert_paper(rec)
+        db().add_study_paper(sid, pid, why="Added by hand.")
+        if db().add_to_workspace(wid, pid, "manual", "manual", False, "added to a study") and not jobs().info(wid):
+            sources = Sources()
+            try:
+                ctx = adhoc_context(wid, sources)
+                graph_auditor.rebuild_edges(ctx, mark_new=False)
+                await graph_auditor.compute_structure(ctx, incremental=True)
+            finally:
+                await sources.aclose()
+            app.state.hub.publish(wid, {"type": "graph_updated"})
+        study_changed(wid, sid)
+        return study_or_404(wid, sid)
+
+    @app.delete("/api/workspaces/{wid}/studies/{sid}/papers/{pid}")
+    async def remove_study_paper(wid: str, sid: str, pid: str) -> dict:
+        study_or_404(wid, sid)
+        db().remove_study_paper(sid, pid)  # the paper stays in the map; only the plan entry goes
+        study_changed(wid, sid)
+        return study_or_404(wid, sid)
+
+    @app.get("/api/workspaces/{wid}/studies/{sid}/context")
+    async def study_context(wid: str, sid: str, detail: str = "full") -> dict:
+        pack = study.context_pack(db(), wid, sid, "compact" if detail == "compact" else "full")
+        if pack is None:
+            raise HTTPException(404, "Study not found.")
+        return pack
+
+    @app.get("/api/workspaces/{wid}/studies/{sid}/export/{fmt}")
+    async def study_export(wid: str, sid: str, fmt: str) -> Response:
+        current = study_or_404(wid, sid)
+        slug = re.sub(r"[^a-z0-9]+", "-", current["title"].lower()).strip("-")[:60] or "study"
+        if fmt == "notebook":
+            return PlainTextResponse(
+                study.notebook_markdown(db(), wid, sid) or "", media_type="text/markdown; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{slug}.md"'},
+            )
+        if fmt == "bibtex":
+            return PlainTextResponse(
+                "\n\n".join(study.bibtex_entry(p) for p in db().study_papers(sid)), media_type="application/x-bibtex",
+                headers={"Content-Disposition": f'attachment; filename="{slug}.bib"'},
+            )
+        raise HTTPException(404, "Unknown export format.")
 
     @app.get("/api/workspaces/{wid}/critiques")
     async def get_critiques(wid: str) -> list[dict]:
@@ -756,11 +927,12 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
         papers = db().workspace_papers(wid)
         if fmt == "bibtex":
             return PlainTextResponse(
-                "\n\n".join(_bibtex(p) for p in papers), media_type="application/x-bibtex",
+                "\n\n".join(study.bibtex_entry(p) for p in papers), media_type="application/x-bibtex",
                 headers={"Content-Disposition": f'attachment; filename="{slug}.bib"'},
             )
         if fmt == "json":
-            payload = {"workspace": workspace_out(wid), "graph": await get_graph(wid), "matrix": matrix_out(wid), "gaps": db().gaps(wid)}
+            payload = {"workspace": workspace_out(wid), "graph": await get_graph(wid), "matrix": matrix_out(wid), "frontier": db().subproblems(wid),
+                       "studies": [study.study_out(db(), wid, row["id"]) for row in db().list_studies(wid)]}
             return JSONResponse(payload, headers={"Content-Disposition": f'attachment; filename="{slug}.json"'})
         raise HTTPException(404, "Unknown export format.")
 
@@ -789,25 +961,6 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
     return app
 
 
-def _bibtex(p: dict) -> str:
-    first = (p["authors"][0].split()[-1] if p["authors"] and p["authors"][0].split() else "anon").lower()
-    word = next((w for w in re.findall(r"[a-z]+", (p["title"] or "").lower()) if len(w) > 3), "paper")
-    key = re.sub(r"[^a-z0-9]", "", f"{first}{p['year'] or ''}{word}")
-    esc = lambda s: (s or "").replace("{", "\\{").replace("}", "\\}")  # noqa: E731
-    is_preprint = (p["venue"] or "").lower() in ("", "arxiv") or "arxiv" in (p["venue"] or "").lower()
-    fields = [("title", "{" + esc(p["title"]) + "}"), ("author", esc(" and ".join(p["authors"]))), ("year", str(p["year"] or ""))]
-    if is_preprint and p["arxiv_id"]:
-        fields += [("eprint", p["arxiv_id"]), ("archivePrefix", "arXiv")]
-    elif p["venue"]:
-        fields.append(("journal", esc(p["venue"])))
-    if p["doi"]:
-        fields.append(("doi", p["doi"]))
-    if p["url"]:
-        fields.append(("url", p["url"]))
-    body = ",\n".join(f"  {k} = {{{v}}}" for k, v in fields if v)
-    return f"@{'misc' if is_preprint else 'article'}{{{key},\n{body}\n}}"
-
-
 # ───────────────────────────── Server loop ─────────────────────────────
 
 
@@ -825,7 +978,7 @@ def serve(port: int | None = None, on_ready: Callable[[str], None] | None = None
         print(f"ResearchOS {config.VERSION} listening on {host}:{port}  →  {url}", flush=True)
         if settings.lan_enabled:
             for ip in config.lan_addresses():
-                print(f"  iPad / LAN: http://{ip}:{port}   (PIN in Settings → iPad access)", flush=True)
+                print(f"  iPad / LAN: http://{ip}:{port}   (pair with the code in Settings → iPad access)", flush=True)
         if on_ready and not announced:
             announced = True
 

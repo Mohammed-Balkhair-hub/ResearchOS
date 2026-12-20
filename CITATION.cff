@@ -5,15 +5,16 @@ type: software
 authors:
   - family-names: Balkhair
     given-names: Mohammed
-version: 0.1.0
+version: 0.2.0
 date-released: 2026-12-20
 license: AGPL-3.0-only
 repository-code: "https://github.com/Mohammed-Balkhair-hub/ResearchOS"
 url: "https://mohammed-balkhair-hub.github.io/ResearchOS/"
 abstract: >-
   ResearchOS maps the literature of a research direction into a citation graph, reads papers into a
-  structured comparison matrix, audits citation stances, answers questions grounded in the papers,
-  and proposes research gaps that have survived a prior-work search.
+  structured comparison matrix, audits citation stances, measures which sub-problems of the field are
+  still open, and supports studying a chosen gap with an adaptive reading plan, a grounded tutor and
+  exportable notes.
 keywords:
   - literature review
   - citation graph

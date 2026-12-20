@@ -8,6 +8,7 @@ tenacity>=9.0
 platformdirs>=4.3
 networkx>=3.3
 python-multipart>=0.0.12
+segno>=1.6  # QR code for pairing a tablet
 
 # PDF -> Markdown (default parser; marker-pdf is optional and detected at runtime)
 pymupdf4llm>=0.0.17

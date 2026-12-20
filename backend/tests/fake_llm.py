@@ -39,6 +39,15 @@ class FakeLLM(LLMClient):
         self._log(ctx, provider, model, tier, purpose, reply, cached=False, latency_ms=1)
         return reply
 
+    async def text(self, tier: str, prompt: str, *, system: str = "", purpose: str, ctx: LLMContext | None = None,
+                   max_tokens: int = 4000, cache: bool = True) -> str:
+        self._check_budget(ctx)
+        self.calls.append(purpose)
+        answer = "**In one sentence** Stub notes.\n\n**Problem** Stub.\n\n**Key idea** Stub.\n\n**Limitations** Stub."
+        self._log(ctx, "anthropic", f"fake-{tier}", tier, purpose, _Reply(answer, len(prompt) // 4, 40, f"fake-{tier}", 0.0001),
+                  cached=False, latency_ms=1)
+        return answer
+
     async def stream(self, tier: str, prompt: str, *, system: str = "", purpose: str, ctx: LLMContext | None = None,
                      max_tokens: int = 8000) -> AsyncIterator[str]:
         self.calls.append(purpose)
@@ -76,14 +85,6 @@ class FakeLLM(LLMClient):
                     "limitations": "Stub limitation.", "future_work": "Stub future work.", "code_url": ""}
         if schema == "LLMCustomAnswers":
             return {"answers": [{"key": k, "answer": "Stub answer."} for k in re.findall(r'- key "([^"]+)"', prompt)]}
-        if schema == "LLMGapList":
-            return {"gaps": [
-                {"title": f"Synthetic gap {i + 1}", "description": "Stub description of what is missing.", "gap_type": t,
-                 "evidence": [{"n": nums[0], "note": "stub"}, {"n": nums[min(1, len(nums) - 1)], "note": "stub"}],
-                 "why_now": "Stub.", "proposed_approach": "Stub approach.", "first_experiment": "Stub experiment.",
-                 "novelty": 4, "feasibility": 3, "impact": 4}
-                for i, t in enumerate(["unexplored", "contradiction", "evaluation"])
-            ]}
         if schema == "LLMSubproblems":
             m = re.search(r"Research direction: (.*)", prompt)
             words = [w for w in re.findall(r"[a-z0-9\-]+", (m.group(1) if m else "research topic").lower()) if len(w) > 2][:6] or ["research", "topic"]
@@ -99,39 +100,25 @@ class FakeLLM(LLMClient):
                     "solved": [{"point": "Stub solved aspect.", "n": nums[0]}],
                     "open": [{"point": "Stub open aspect A.", "n": nums[min(1, len(nums) - 1)]}, {"point": "Stub open aspect B.", "n": 0}],
                     "crowded": False}
-        if schema == "LLMClaims":
-            m = re.search(r"Sub-problem: (.*?) —", prompt)
-            name = m.group(1) if m else "sub-problem"
-            def claim(kind: str) -> dict:
-                return {"title": f"Synthetic gap ({kind.lower()}) in {name}",
-                        "claim": f"No published method does the {kind} thing for {name} under realistic conditions.",
-                        "why_it_matters": "Stub.", "gap_type": "unexplored",
-                        "evidence": [{"n": nums[0], "note": "stub"}], "proposed_approach": "Stub approach.",
-                        "first_experiment": "Stub experiment.", "kill_queries": ["sparse autoencoders interpretability", "dictionary learning features"],
-                        "novelty": 4, "feasibility": 3, "impact": 4}
-            return {"claims": [claim("NARROW"), claim("RULEOUT")]}
-        if schema == "LLMVerification":
-            m = re.search(r"<claim>(.*?)</claim>", prompt, re.S)
-            text = m.group(1) if m else ""
-            if "RULEOUT" in text:
-                return {"verdict": "solved", "solver_n": nums[0], "findings": [{"n": nums[0], "relation": "solves", "note": "Stub: does exactly this."}],
-                        "note": "Stub: result 1 already does this.", "residual_claim": "", "followup_queries": []}
-            if "NARROW" in text:
-                return {"verdict": "partially_solved", "solver_n": 0, "findings": [{"n": nums[0], "relation": "partial", "note": "Stub: covers the easy case."}],
-                        "note": "Stub: the easy case is covered.",
-                        "residual_claim": "No published method handles the hard case (narrowed) under realistic conditions.",
-                        "followup_queries": ["autoencoders interpretability study"]}
-            return {"verdict": "open", "solver_n": 0, "findings": [], "note": "Stub: nothing found does this.", "residual_claim": "", "followup_queries": []}
+        if schema == "LLMReadingPlan":
+            # A deliberately uneven plan: the size follows the candidates, not a fixed number.
+            stages = ["foundations", "core", "core", "frontier", "frontier", "evaluation", "context"]
+            chosen = nums[: max(3, (len(nums) * 2) // 3)]
+            return {"items": [{"n": n, "stage": stages[i % len(stages)], "depth": "deep" if i < 2 else "read",
+                               "why": f"Stub reason {n}.", "look_for": "Stub: what to watch for."} for i, n in enumerate(chosen)],
+                    "rationale": f"Stub: {len(chosen)} papers cover this niche.", "not_covered": "Stub: nothing on hardware."}
+        if schema == "LLMStudyImpact":
+            return {"items": [{"study_n": 1, "paper_n": 1, "relevant": True, "note": "Stub: bears on the gap."}]}
         if schema == "LLMQueries":
+            gap = re.search(r"<gap>(.*?)</gap>", prompt, re.S)
+            if gap:  # study planning: stay on the reader's topic so live runs with the stub are meaningful
+                words = [w for w in re.findall(r"[a-z0-9\-]+", gap.group(1).lower()) if len(w) > 3][:8] or ["research"]
+                return {"queries": [" ".join(words[:4]), " ".join(words[2:6]) or words[0]]}
             return {"queries": ["sparse autoencoder evaluation", "dictionary learning features"]}
-        if schema == "LLMNovelty":
-            return {"verdict": "partially_addressed", "rationale": "Stub rationale.", "overlaps": [{"n": nums[0], "overlap": "stub overlap"}]}
         if schema == "LLMCritique":
             return {"verdict": "needs_work", "summary": "Stub review summary.", "novelty": 6, "feasibility": 7, "impact": 5,
                     "closest_prior_work": [{"n": nums[0], "overlap": "stub overlap"}], "fatal_flaws": [],
                     "weaknesses": [{"issue": "Stub weakness", "severity": "high", "mitigation": "Stub mitigation"}],
                     "reviewer_questions": ["Stub question?"], "strengthening_moves": ["Stub move"],
                     "kill_experiment": "Stub kill experiment.", "pivots": ["Stub pivot"]}
-        if schema == "LLMGapImpact":
-            return {"items": [{"gap_n": 1, "paper_n": 1, "relation": "partially", "note": "stub"}]}
         raise AssertionError(f"FakeLLM has no answer for schema {schema} ({purpose})")

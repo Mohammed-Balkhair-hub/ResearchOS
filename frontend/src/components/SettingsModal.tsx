@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Check,
   CircleAlert,
@@ -11,19 +11,21 @@ import {
   RotateCcw,
   Share,
   TabletSmartphone,
+  Trash2,
   Wand2,
 } from 'lucide-react';
-import { api, type Provider, type Settings, type SettingsResponse, type Tier } from '../api/client';
-import { errorMessage } from '../lib/format';
+import { ApiError, api, type PairingInfo, type Provider, type Settings, type SettingsResponse, type Tier } from '../api/client';
+import { errorMessage, relTime } from '../lib/format';
 import { useApp } from '../lib/store';
 import { InlineError, LoadingState, Modal, Spinner, Switch } from '../lib/ui';
 
 const PROVIDERS: Provider[] = ['gemini', 'openai', 'anthropic', 'openrouter'];
 
 const TIERS: { id: Tier; label: string; hint: string }[] = [
-  { id: 'lite', label: 'Lite', hint: 'Abstract triage and citation-stance checks. High volume, so pick something cheap and fast.' },
-  { id: 'workhorse', label: 'Workhorse', hint: 'Reads each PDF into the comparison matrix, assesses each sub-problem and judges whether a proposed gap is already solved.' },
-  { id: 'reasoning', label: 'Reasoning', hint: 'Frontier scan (sub-problems and gap claims), grounded chat and the adversarial critic. Quality matters most here.' },
+  { id: 'lite', label: 'Lite', hint: 'Triage, labels and stance checks. Many small calls.' },
+  { id: 'reader', label: 'Reader', hint: 'Reads every full PDF into the matrix. The highest-volume tier: keep it cheap.' },
+  { id: 'workhorse', label: 'Workhorse', hint: 'Assesses sub-problems, curates reading plans, drafts notes.' },
+  { id: 'reasoning', label: 'Reasoning', hint: 'Splits the field into sub-problems, tutor chat, the adversarial critic.' },
 ];
 
 interface TestResult {
@@ -34,12 +36,6 @@ interface TestResult {
 type KeyEdit = { kind: 'keep' } | { kind: 'set'; value: string } | { kind: 'clear' };
 
 const KEEP: KeyEdit = { kind: 'keep' };
-
-function randomPin(): string {
-  const buf = new Uint32Array(1);
-  window.crypto.getRandomValues(buf);
-  return String(buf[0] % 1_000_000).padStart(6, '0');
-}
 
 export default function SettingsModal() {
   const { settingsOpen, setSettingsOpen, settings, setSettings, reloadSettings, recheck, toast } = useApp();
@@ -114,7 +110,6 @@ export default function SettingsModal() {
         api_keys,
         pdf_parser: draft.pdf_parser,
         lan_enabled: draft.lan_enabled,
-        lan_pin: draft.lan_pin,
         run_budget_usd: draft.run_budget_usd,
         max_pdf_papers: draft.max_pdf_papers,
       };
@@ -207,7 +202,7 @@ export default function SettingsModal() {
   const preset = draft && meta ? meta.presets[draft.provider] : null;
   const suggestions = useMemo(() => {
     if (!preset) return [] as string[];
-    return Array.from(new Set([preset.models.lite, preset.models.workhorse, preset.models.reasoning, ...preset.suggestions]));
+    return Array.from(new Set([preset.models.lite, preset.models.reader, preset.models.workhorse, preset.models.reasoning, ...preset.suggestions]));
   }, [preset]);
   const providerKeyState = (p: Provider): 'set' | 'missing' => {
     const edit = keyEdits[p];
@@ -474,33 +469,11 @@ export default function SettingsModal() {
           {/* ── iPad access ── */}
           <Section
             title="iPad access"
-            description="Open ResearchOS from an iPad on the same Wi-Fi or Tailscale network. The backend keeps running on this computer."
+            description="Open ResearchOS from an iPad on the same Wi-Fi or Tailscale network. Each device is paired once with a one-time code and can be removed at any time. The backend keeps running on this computer."
             action={<Switch checked={draft.lan_enabled} onChange={(v) => patch({ lan_enabled: v })} label="Allow devices on my network to connect" />}
           >
             {draft.lan_enabled ? (
               <div className="space-y-4">
-                <div className="flex flex-wrap items-end gap-3">
-                  <div>
-                    <label htmlFor="lan-pin" className="field-label">
-                      PIN for other devices
-                    </label>
-                    <input
-                      id="lan-pin"
-                      className="field w-40 font-mono text-base tracking-[0.3em]"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      maxLength={8}
-                      value={draft.lan_pin}
-                      onChange={(e) => patch({ lan_pin: e.target.value.replace(/\D/g, '') })}
-                    />
-                  </div>
-                  <button type="button" className="btn btn-outline" onClick={() => patch({ lan_pin: randomPin() })}>
-                    <RotateCcw size={15} aria-hidden="true" />
-                    New PIN
-                  </button>
-                </div>
-                {draft.lan_pin.length < 4 && <InlineError message="Use a PIN of at least 4 digits." />}
-
                 {meta.restart_required || draft.lan_enabled !== saved.lan_enabled ? (
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gold/60 bg-gold/15 p-3">
                     <p className="min-w-0 flex-1 text-[13px] leading-relaxed text-ink">
@@ -516,29 +489,13 @@ export default function SettingsModal() {
                     )}
                   </div>
                 ) : meta.lan_active ? (
-                  <div>
-                    <div className="field-label">Open one of these addresses in Safari on the iPad</div>
-                    {meta.lan_urls.length === 0 ? (
-                      <p className="text-[13px] text-ink-2">No network address was detected. Check that this computer is connected to Wi-Fi.</p>
-                    ) : (
-                      <ul className="space-y-1.5">
-                        {meta.lan_urls.map((url) => (
-                          <li key={url} className="flex items-center gap-2">
-                            <code className="min-w-0 flex-1 truncate rounded-lg border border-line bg-surface-alt px-3 py-2 font-mono text-[13px] text-ink">{url}</code>
-                            <button type="button" className="icon-btn border border-line" onClick={() => void copy(url)} aria-label={`Copy ${url}`}>
-                              {copied === url ? <Check size={16} className="text-green" aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
+                  <PairingPanel urls={meta.lan_urls} />
                 ) : null}
 
                 <ol className="space-y-1.5 rounded-lg bg-surface-alt/70 p-3 text-[13px] leading-relaxed text-ink-2">
                   <li className="flex gap-2">
                     <TabletSmartphone size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
-                    <span>Open the address in Safari on the iPad and enter the PIN.</span>
+                    <span>On the iPad, scan the QR code with the camera, or open the address in Safari and type the code. The iPad must be on the same network as this computer.</span>
                   </li>
                   <li className="flex gap-2">
                     <Share size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -699,5 +656,166 @@ function ParserOption({
         <span className="block text-xs leading-relaxed text-ink-2">{text}</span>
       </span>
     </label>
+  );
+}
+
+/**
+ * Pairing a device: a QR code and a one-time code shown only on this computer, the addresses a
+ * device on the same network can open, and the devices that are already paired.
+ */
+function PairingPanel({ urls }: { urls: string[] }) {
+  const { toast } = useApp();
+  const [info, setInfo] = useState<PairingInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [remote, setRemote] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  const load = useCallback(async () => {
+    try {
+      setInfo(await api.getPairing());
+      setError(null);
+    } catch (err) {
+      // Pairing is managed on the computer itself; a paired device is not allowed to read it.
+      if (err instanceof ApiError && (err.status === 403 || err.status === 401)) setRemote(true);
+      else setError(errorMessage(err, 'Pairing details could not be loaded.'));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // Count the code down, and pick up a fresh one (and newly paired devices) once it is used or expires.
+  useEffect(() => {
+    const tick = window.setInterval(() => setNow(Date.now()), 1000);
+    const poll = window.setInterval(() => void load(), 5000);
+    return () => {
+      window.clearInterval(tick);
+      window.clearInterval(poll);
+    };
+  }, [load]);
+
+  const newCode = async () => {
+    setBusy(true);
+    try {
+      setInfo(await api.refreshPairingCode());
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const revoke = async (id: string, name: string) => {
+    if (!window.confirm(`Remove “${name}”? It is signed out at once and has to be paired again to reconnect.`)) return;
+    try {
+      setInfo(await api.revokeDevice(id));
+      toast('info', `${name} was removed.`);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(text);
+      window.setTimeout(() => setCopied((c) => (c === text ? null : c)), 1600);
+    } catch {
+      toast('warn', 'Copy is not available here. Select the text and copy it manually.');
+    }
+  };
+
+  if (remote) {
+    return (
+      <p className="rounded-lg bg-surface-alt/70 p-3 text-[13px] leading-relaxed text-ink-2">
+        Devices are paired and removed on the computer that runs ResearchOS. Open Settings there to add another device.
+      </p>
+    );
+  }
+  if (error && !info) return <InlineError message={error} />;
+  if (!info) return <LoadingState label="Preparing a pairing code…" className="!min-h-[120px]" />;
+
+  const addresses = info.urls.length > 0 ? info.urls : urls;
+  const secondsLeft = Math.max(0, Math.round((new Date(info.expires_at).getTime() - now) / 1000));
+  const expires = secondsLeft <= 0 ? 'expired' : secondsLeft >= 90 ? `valid for ${Math.round(secondsLeft / 60)} min` : `valid for ${secondsLeft} s`;
+  const hasQr = info.qr_svg.trim().startsWith('<svg');
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-start gap-4">
+        {hasQr && (
+          <div
+            className="h-40 w-40 shrink-0 rounded-xl bg-white p-2.5 [&>svg]:h-full [&>svg]:w-full"
+            role="img"
+            aria-label="QR code that opens ResearchOS on another device with the pairing code filled in"
+            // The markup comes from our own server and is only injected when it is an <svg> document.
+            dangerouslySetInnerHTML={{ __html: info.qr_svg }}
+          />
+        )}
+        <div className="min-w-[13rem] flex-1 space-y-3">
+          <div>
+            <div className="field-label">One-time code</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <code className="rounded-lg border border-line bg-surface-alt px-3 py-2 font-mono text-2xl font-semibold tracking-[0.18em] text-ink" aria-live="polite">
+                {info.code}
+              </code>
+              <button type="button" className="btn btn-outline" disabled={busy} onClick={() => void newCode()}>
+                {busy ? <Spinner size={15} /> : <RotateCcw size={15} aria-hidden="true" />}
+                New code
+              </button>
+            </div>
+            <p className={`mt-1 text-xs ${secondsLeft <= 0 ? 'text-coral' : 'text-ink-3'}`}>
+              Works once, {expires}. A new code appears after each device is paired.
+            </p>
+          </div>
+          <div>
+            <div className="field-label">Address for devices on this network</div>
+            {addresses.length === 0 ? (
+              <p className="text-[13px] text-ink-2">No network address was detected. Check that this computer is connected to Wi-Fi.</p>
+            ) : (
+              <ul className="space-y-1.5">
+                {addresses.map((url) => (
+                  <li key={url} className="flex items-center gap-2">
+                    <code className="min-w-0 flex-1 truncate rounded-lg border border-line bg-surface-alt px-3 py-2 font-mono text-[13px] text-ink">{url}</code>
+                    <button type="button" className="icon-btn border border-line" onClick={() => void copy(url)} aria-label={`Copy ${url}`}>
+                      {copied === url ? <Check size={16} className="text-green" aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      </div>
+      {error && <InlineError message={error} />}
+
+      <div>
+        <div className="field-label">Paired devices</div>
+        {info.devices.length === 0 ? (
+          <p className="text-[13px] text-ink-2">No device is paired yet.</p>
+        ) : (
+          <ul className="divide-y divide-line rounded-lg border border-line">
+            {info.devices.map((d) => (
+              <li key={d.id} className="flex items-center gap-3 px-3 py-2">
+                <TabletSmartphone size={16} className="shrink-0 text-ink-2" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13px] font-medium text-ink">{d.name}</div>
+                  <div className="text-xs text-ink-3">
+                    Paired {relTime(d.created_at)} · {d.last_seen ? `last seen ${relTime(d.last_seen)}` : 'not seen yet'}
+                  </div>
+                </div>
+                <button type="button" className="btn btn-ghost shrink-0" onClick={() => void revoke(d.id, d.name)}>
+                  <Trash2 size={15} aria-hidden="true" />
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
   );
 }

@@ -5,7 +5,7 @@ import {
   ChevronUp,
   CircleDollarSign,
   Info,
-  Lightbulb,
+  Radar,
   Menu,
   MessagesSquare,
   Moon,
@@ -51,7 +51,7 @@ const TABS: { id: TabId; label: string; icon: typeof Network }[] = [
   { id: 'graph', label: 'Graph', icon: Network },
   { id: 'matrix', label: 'Matrix', icon: TableProperties },
   { id: 'chat', label: 'Chat', icon: MessagesSquare },
-  { id: 'ideas', label: 'Ideas', icon: Lightbulb },
+  { id: 'ideas', label: 'Frontier', icon: Radar },
 ];
 
 const LS_SIDEBAR = 'ros.sidebar';
@@ -686,7 +686,7 @@ function RenameModal({ open, onClose, name, onSave }: { open: boolean; onClose: 
 const SEVERITY_ORDER: Record<DeltaAlert['severity'], number> = { high: 0, medium: 1, info: 2 };
 
 function Notices() {
-  const { settings, workspace, setSettingsOpen, setWorkspace, openPaper, openGap, setTab, reportError } = useApp();
+  const { settings, workspace, setSettingsOpen, setWorkspace, openPaper, openStudy, setTab, reportError } = useApp();
   const [keyHintHidden, setKeyHintHidden] = useState(() => {
     try {
       return window.sessionStorage.getItem('ros.keyhint') === '1';
@@ -717,7 +717,7 @@ function Notices() {
   };
 
   const openAlert = (a: DeltaAlert) => {
-    if (a.gap_id) openGap(a.gap_id);
+    if (a.study_id) openStudy(a.study_id);
     else if (a.paper_id) {
       setTab('graph');
       openPaper(a.paper_id);
@@ -736,7 +736,7 @@ function Notices() {
             <button type="button" className="font-semibold text-link underline decoration-link/40 underline-offset-2" onClick={() => setSettingsOpen(true)}>
               Add one in Settings
             </button>{' '}
-            for triage, matrix, chat and ideas.
+            for triage, the matrix, chat and the frontier scan.
           </p>
           <button
             type="button"
@@ -796,7 +796,7 @@ function Notices() {
               {alerts.length > 0 && (
                 <ul className="space-y-1.5">
                   {alerts.map((a, i) => {
-                    const clickable = Boolean(a.gap_id || a.paper_id);
+                    const clickable = Boolean(a.study_id || a.paper_id);
                     const tone = a.severity === 'high' ? 'bg-coral text-white' : a.severity === 'medium' ? 'bg-gold text-accent-ink' : 'bg-surface-alt text-ink-2';
                     const body = (
                       <>

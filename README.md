@@ -6,7 +6,7 @@
 
 **Map a research field. Find what is actually open.**
 
-A local-first research operating system: it maps the literature of a research direction, reads the papers into a comparison matrix, audits citations, and proposes research gaps only after trying to find the paper that already solved them.
+A local-first research operating system: it maps the literature of a research direction, reads the papers into a comparison matrix, audits citations, measures which parts of the field are still open, and then helps you master the gap you choose.
 
 [![CI](https://github.com/Mohammed-Balkhair-hub/ResearchOS/actions/workflows/ci.yml/badge.svg)](https://github.com/Mohammed-Balkhair-hub/ResearchOS/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Mohammed-Balkhair-hub/ResearchOS?color=F09021)](https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/latest)
@@ -27,7 +27,9 @@ A local-first research operating system: it maps the literature of a research di
 | **Comparison matrix** | PDFs are parsed and read into a table: problem, method, datasets, metrics, results, limitations. Add your own question as a column and it is answered for every paper. |
 | **Citation audit** | Finds the sentence in which one paper cites another and classifies the stance: supporting, critiquing, extending or mentioning. |
 | **Grounded chat** | Questions answered from the papers you select, with numbered citations back to the exact passage and KaTeX-rendered mathematics. |
-| **Frontier scan** | Splits the field into sub-problems, measures how settled each one is, proposes gaps only in the young ones, and tries to refute every gap before showing it. |
+| **Frontier scan** | Splits the field into sub-problems, measures how settled each one is from its own literature, and lists what is solved and what is still open in each. |
+| **Study a gap** | Pick an open aspect and get a study workspace: an adaptive reading plan, an editable matrix of those papers, a tutor that explains each paper from its full text, and notes kept together. |
+| **Hand-off** | One button collects the gap, the sub-field's state, the reading list, per-paper facts and your notes into a Markdown brief for any other assistant. |
 | **Stress-test an idea** | A hostile reviewer hunts for prior work, then lists fatal flaws, weaknesses with fixes, hard questions and the cheapest experiment that could kill the idea. |
 | **One-click updates** | *Check for New Papers* merges what was published since the last run. Nothing already processed is searched, read or paid for again. |
 
@@ -35,12 +37,14 @@ Everything is stored on your machine. The only network calls go to the scholarly
 
 ## Download
 
-Installers for **macOS** (Apple Silicon and Intel) and **Windows** are on the [download page](https://mohammed-balkhair-hub.github.io/ResearchOS/) and under [Releases](https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/latest).
+Installers for **macOS** (Apple Silicon) and **Windows** are on the [download page](https://mohammed-balkhair-hub.github.io/ResearchOS/) and under [Releases](https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/latest).
 
 The apps are not code-signed yet, so the operating system asks for confirmation on first launch:
 
 - **macOS:** open the app once, then *System Settings → Privacy & Security → Open Anyway* (or run `xattr -dr com.apple.quarantine /Applications/ResearchOS.app`).
 - **Windows:** on the SmartScreen prompt choose *More info → Run anyway*.
+
+Intel Macs and Linux run it [from source](#quick-start).
 
 ### What you need
 
@@ -80,7 +84,9 @@ seeds ──► citers of the seeds + references the seeds share + hubs the whol
                                                          │
           citation sentences (full text / Semantic Scholar) ──► lite tier: stance verdicts
                                                          │
-          reasoning tier: grounded chat · frontier scan · adversarial critique
+          frontier scan: sub-problems, maturity, open aspects ──► you pick a gap
+                                                         │
+          study: reading plan · matrix · tutor chat · notes ──► context brief for any assistant
 ```
 
 ### Typing a direction in plain language
@@ -93,18 +99,26 @@ OpenAlex and arXiv match every word of a query literally, so one misspelling or 
 - if strict matching still finds too little, the search widens to any-word matching, ranked by relevance;
 - papers are ranked by how well they match the subject vocabulary first, so famous but off-topic work cannot lead.
 
-### Finding gaps: the frontier scan
+### Finding what is open: the frontier scan
 
-Proposing gaps from a broad map produces ideas that sound open and turn out to be solved, because the map only shows what its seed search surfaced. The frontier scan ([`frontier.py`](backend/core/frontier.py)) goes deep before it proposes anything, and tries to kill every proposal before showing it:
+A broad map only shows what its seed search surfaced, so "gaps" read off it are often already solved. The frontier scan ([`frontier.py`](backend/core/frontier.py)) goes deeper, one sub-problem at a time:
 
 1. **Decompose** the map into 6–8 concrete sub-problems.
 2. **Deep-dive** each one with its own targeted search and **measure its maturity** from the literature itself: how many papers match, how that number moves year by year, how old the line of work is, whether surveys exist. Stages: emerging, growing, maturing, saturated.
-3. **Assess** what is convincingly solved and what is still open in each.
-4. **Select the frontier**: young, accelerating sub-problems with open aspects. Saturated ones are never chosen while anything else qualifies. The frontier's key papers are merged into the map.
-5. **Claim** gaps only inside frontier sub-problems, each as a falsifiable statement of absence ("No published method does X under Y") with the queries that would find a refuting paper.
-6. **Verify**: hunt for that paper over two rounds, the second steered by what the first found. *Solved* → ruled out and kept on record with the paper that did it. *Partly solved* → narrowed to what is left, then checked again. A "solved" verdict that cannot name a paper is not accepted.
+3. **Assess** what is convincingly solved and what is still open in each, citing the papers.
+4. **Mark the frontier**: young, accelerating sub-problems with open aspects. Saturated ones are never marked while anything else qualifies. The frontier's key papers are merged into the map.
 
-Each surviving gap shows its sub-problem, how many papers were read, the queries used, and the closest prior work with what it leaves open.
+The scan stops there on purpose. It does not write research ideas: models at this price point produce plausible-sounding ones that do not survive contact with the literature. Its output is the list of open aspects, and each one can become a study.
+
+### Studying a gap
+
+Choose an open aspect (or type your own topic) and ResearchOS builds a study for it ([`study.py`](backend/core/study.py)):
+
+- **Reading plan.** A targeted search of that niche (queries written for the gap, the last eighteen months, the references the closest papers share, the new papers citing them), screened against the gap and curated into stages: foundations, core methods and state of the art, recent advances, evaluation, context. There is no target length: a narrow niche may get eight papers and a rich one twenty-five, never more than 30, and the plan says why. Rebuilding a plan keeps your notes, your reading status and the papers you added by hand.
+- **Matrix.** The plan's papers are read into the comparison matrix on the cheap reader tier. Every cell can be edited by hand; edited rows are never overwritten.
+- **Tutor chat.** Grounded in the study's papers, with its own conversation. Asked about one paper, it reads that paper's full text in order rather than keyword-matched passages. Any answer can be saved into your notes.
+- **Notes.** One note per paper plus a synthesis, all in one place. *Draft notes with AI* writes a scaffold from the full text and appends it below what you wrote.
+- **Hand-off.** *Copy context for another assistant* assembles the gap, the sub-problem's measured state, the reading list, the extracted facts for each paper, your notes and the disagreements between the papers into one Markdown brief. The notebook export gives the same material organised for reading.
 
 ### The incremental update
 
@@ -114,19 +128,20 @@ Each surviving gap shows its sub-problem, how many papers were read, the queries
 - skips, **before any paid call**, every paper already triaged (kept or rejected), every PDF already parsed, every matrix row already extracted and every citation already audited;
 - answers any repeated model request from a local response cache at zero cost;
 - never re-partitions the map: existing papers keep their cluster, colour and label, and newcomers join the cluster they cite;
-- ends with a **Delta Impact** report: new papers that critique work in your map, newly retracted papers, high-impact arrivals, emerging clusters, and new papers that close a gap you saved.
+- ends with a **Delta Impact** report: new papers that critique work in your map, newly retracted papers, high-impact arrivals, emerging clusters, and new papers that belong in one of your studies.
 
 ## Models, tiers and cost
 
-Work is routed to three tiers, each with its own model ID (Settings → Models). Any model ID can be typed into any tier; once a key is saved the fields suggest the provider's live model list, and **Test** confirms a model works in one call.
+Work is routed to four tiers, each with its own model ID (Settings → Models). Any model ID can be typed into any tier; once a key is saved the fields suggest the provider's live model list, and **Test** confirms a model works in one call.
 
 | Tier | Used for | Volume |
 |---|---|---|
 | Lite | query expansion, abstract triage, cluster names, stance verdicts | many small calls |
-| Workhorse | PDF → comparison matrix, sub-problem assessment, gap verification | one call per paper or claim |
-| Reasoning | chat, sub-problem decomposition, gap claims, adversarial critique | few, large |
+| Reader | every full PDF → comparison matrix | the most tokens of any tier; cheap by default |
+| Workhorse | sub-problem assessment, reading-plan curation, note drafts | one call per sub-problem, plan or paper |
+| Reasoning | sub-problem decomposition, chat and tutor, adversarial critique | few, large |
 
-Every call is logged with its tokens and estimated cost (sidebar → Spend), and a per-run **budget** stops a job before it exceeds the amount you set. Reading full papers on the workhorse tier is usually the largest share of a run, so a cheaper model there lowers cost the most.
+Every call is logged with its tokens and estimated cost (sidebar → Spend), and a per-run **budget** stops a job before it exceeds the amount you set. Reading full papers is the largest share of a run, which is why the Reader tier defaults to a cheap model for every provider: a first map costs cents. Put a stronger model there only if you find the extracted facts unreliable.
 
 Default model presets live in `PRESETS` in [`backend/core/config.py`](backend/core/config.py), next to the price table used for cost estimates.
 
@@ -144,11 +159,11 @@ It holds `researchos.sqlite3`, `settings.json`, `pdfs/`, `markdown/` and `graphs
 
 The iPad is a client of the app running on your Mac or PC.
 
-1. On the computer: Settings → **iPad access** → turn it on → **Restart to apply**. The server now listens on your network and shows its address and a PIN.
-2. On the iPad (same Wi-Fi, or the same Tailscale network): open that address in Safari and enter the PIN.
+1. On the computer: Settings → **iPad access** → turn it on → **Restart to apply**. The server now listens on your network and shows a QR code and a one-time code.
+2. On the iPad (same Wi-Fi, or the same Tailscale network): scan the QR code with the camera, or open the address shown and type the code.
 3. Share → **Add to Home Screen** for a full-screen app icon.
 
-Remote devices need the PIN, and changing the PIN signs every device out. Over plain `http://` on a LAN, Safari installs the Home Screen app but does not run the service worker; for the full offline-capable PWA serve it over HTTPS, for example `tailscale serve --bg 8787`.
+Each code works once and expires after ten minutes. Every device gets its own token, and you can remove a device at any time from the same Settings section; only the computer itself can see codes or manage devices. Over plain `http://` on a LAN, Safari installs the Home Screen app but does not run the service worker; for the full offline-capable PWA serve it over HTTPS, for example `tailscale serve --bg 8787`.
 
 A Capacitor configuration for a native iPadOS wrapper is included in [`frontend/capacitor.config.ts`](frontend/capacitor.config.ts). It is configured but has not been built or tested yet.
 
@@ -156,7 +171,7 @@ A Capacitor configuration for a native iPadOS wrapper is included in [`frontend/
 
 ```bash
 packaging/build_mac.sh                 # dist/ResearchOS.app and dist/ResearchOS.dmg (this Mac's architecture)
-packaging/build_mac.sh --arch x86_64   # Intel build, on an Intel Mac or with an x86_64 Python under Rosetta
+packaging/build_mac.sh --arch x86_64   # Intel: only if your Python can install PyMuPDF for x86_64 (no official installer is published)
 ```
 
 ```powershell
@@ -172,7 +187,7 @@ Both bundle the Python backend and the built frontend with PyInstaller; [`packag
 .venv/bin/python -m pytest backend/tests -q
 ```
 
-The suite is offline: no network, no API keys. It covers identifier cleaning and deduplication, query interpretation, PageRank, citation-sentence extraction, chunking and full-text search, settings masking, structured-output retry with caching and billing, the budget guard, a full build → update → update cycle that proves repeat runs make no paid calls, the frontier scan, and the HTTP access guard. `test_providers.py` points the real Gemini, OpenAI and Anthropic SDKs at a local mock of each vendor's API.
+The suite is offline: no network, no API keys. It covers identifier cleaning and deduplication, query interpretation, PageRank, citation-sentence extraction, chunking and full-text search, settings masking, structured-output retry with caching and billing, the budget guard, a full build → update → update cycle that proves repeat runs make no paid calls, the frontier scan, a study from reading plan to context brief, device pairing, and the HTTP access guard. `test_providers.py` points the real Gemini, OpenAI and Anthropic SDKs at a local mock of each vendor's API.
 
 ## Repository layout
 
@@ -188,13 +203,15 @@ backend/
     query_builder.py      plain-language direction → search queries
     graph_auditor.py      graph expansion, PageRank, clustering, citation sentences, stance audit
     pdf_extractor.py      PDF download, Markdown, chunking, matrix extraction
-    frontier.py           sub-problems, maturity, falsifiable gap claims, verification
-    synthesis_agents.py   grounded chat, adversarial critique, live prior-work search
+    frontier.py           sub-problems, maturity, solved and open aspects
+    study.py              reading plans, note drafts, context brief and notebook export
+    synthesis_agents.py   grounded chat and tutor, adversarial critique, live prior-work search
+    pairing.py            one-time codes and per-device tokens for iPad access
     pipeline.py           build / update / extract / audit / gaps / critique jobs, Delta Impact report
   tests/
 frontend/
   src/api/client.ts       typed REST + WebSocket + SSE client (the frontend/backend contract)
-  src/components/         graph, matrix, chat, ideas, paper inspector, settings
+  src/components/         graph, matrix, chat, frontier and studies, paper inspector, settings
 packaging/                PyInstaller spec, launcher, macOS and Windows build scripts
 docs/                     the download page (GitHub Pages)
 ```
@@ -205,7 +222,7 @@ docs/                     the download page (GitHub Pages)
 - The stance audit only covers citations whose sentences could be found: the citing paper must be parsed, or Semantic Scholar must have contexts for it.
 - Long papers are trimmed to about 80,000 characters (start and end) for matrix extraction; the log says how many were trimmed.
 - Scanned PDFs without a text layer are skipped. OCR is off by design.
-- arXiv allows one request every three seconds, so a frontier scan takes a few minutes.
+- arXiv allows one request every three seconds, so a frontier scan or a reading plan takes a few minutes.
 - Model output is not ground truth. The app shows its evidence (quotes, queries, papers read) so that you can check it.
 
 ## Citing

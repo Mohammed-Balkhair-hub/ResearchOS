@@ -83,11 +83,21 @@ CREATE TABLE IF NOT EXISTS llm_calls (
 CREATE INDEX IF NOT EXISTS idx_calls_ws ON llm_calls(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_calls_run ON llm_calls(run_id);
 CREATE TABLE IF NOT EXISTS llm_cache (key TEXT PRIMARY KEY, response TEXT, created_at TEXT);
-CREATE TABLE IF NOT EXISTS gaps (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, status TEXT DEFAULT 'new', created_at TEXT);
+CREATE TABLE IF NOT EXISTS studies (
+    id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, title TEXT, gap TEXT DEFAULT '', subproblem TEXT,
+    data TEXT DEFAULT '{}', overview_note TEXT DEFAULT '', created_at TEXT, updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS study_papers (
+    study_id TEXT NOT NULL, paper_id TEXT NOT NULL, position INTEGER DEFAULT 0, stage TEXT DEFAULT 'core',
+    depth TEXT DEFAULT 'read', why TEXT DEFAULT '', look_for TEXT DEFAULT '', status TEXT DEFAULT 'todo',
+    note TEXT DEFAULT '', added_by TEXT DEFAULT 'plan', added_at TEXT,
+    PRIMARY KEY (study_id, paper_id)
+);
 CREATE TABLE IF NOT EXISTS subproblems (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, position INTEGER DEFAULT 0, created_at TEXT);
 CREATE TABLE IF NOT EXISTS critiques (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS chat_messages (
-    id TEXT PRIMARY KEY, workspace_id TEXT, role TEXT, content TEXT, sources TEXT DEFAULT '[]', scope TEXT, created_at TEXT
+    id TEXT PRIMARY KEY, workspace_id TEXT, role TEXT, content TEXT, sources TEXT DEFAULT '[]', scope TEXT, created_at TEXT,
+    study_id TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT, ts TEXT, level TEXT, stage TEXT, message TEXT
@@ -119,6 +129,7 @@ class Database:
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.executescript(SCHEMA)
+            self._migrate()
             try:
                 self._conn.execute(
                     "CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5("
@@ -130,6 +141,13 @@ class Database:
                 self._conn.execute("CREATE TABLE IF NOT EXISTS chunks (paper_id TEXT, idx INTEGER, section TEXT, text TEXT)")
                 self._conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_paper ON chunks(paper_id)")
                 self.fts = False
+
+    def _migrate(self) -> None:
+        """Bring a library created by an earlier version up to date. Additive only."""
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(chat_messages)")}
+        if "study_id" not in columns:
+            self._conn.execute("ALTER TABLE chat_messages ADD COLUMN study_id TEXT")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_thread ON chat_messages(workspace_id, study_id)")
 
     # ── primitives ────────────────────────────────────────────────────────
 
@@ -219,7 +237,8 @@ class Database:
 
     def delete_workspace(self, wid: str) -> None:
         with self.tx():
-            for table in ("workspace_papers", "workspace_seen", "subproblems", "edges", "clusters", "matrix_rows", "runs", "gaps", "critiques", "chat_messages", "events"):
+            self.execute("DELETE FROM study_papers WHERE study_id IN (SELECT id FROM studies WHERE workspace_id=?)", (wid,))
+            for table in ("workspace_papers", "workspace_seen", "subproblems", "studies", "edges", "clusters", "matrix_rows", "runs", "critiques", "chat_messages", "events"):
                 self.execute(f"DELETE FROM {table} WHERE workspace_id=?", (wid,))
             # Keep llm_calls for the global cost history, but detach them from the workspace list.
             self.execute("DELETE FROM workspaces WHERE id=?", (wid,))
@@ -239,7 +258,7 @@ class Database:
             ),
             "matrix_rows": count("SELECT COUNT(*) FROM matrix_rows WHERE workspace_id=?"),
             "audited_edges": count("SELECT COUNT(*) FROM edges WHERE workspace_id=? AND stance IS NOT NULL"),
-            "gaps": count("SELECT COUNT(*) FROM gaps WHERE workspace_id=? AND status NOT IN ('dismissed','ruled_out')"),
+            "studies": count("SELECT COUNT(*) FROM studies WHERE workspace_id=?"),
         }
 
     # ── papers ────────────────────────────────────────────────────────────
@@ -319,6 +338,8 @@ class Database:
         self.execute("UPDATE OR IGNORE edges SET src=? WHERE src=?", (keep, drop))
         self.execute("UPDATE OR IGNORE edges SET dst=? WHERE dst=?", (keep, drop))
         self.execute("DELETE FROM edges WHERE src=? OR dst=? OR src=dst", (drop, drop))
+        self.execute("UPDATE OR IGNORE study_papers SET paper_id=? WHERE paper_id=?", (keep, drop))
+        self.execute("DELETE FROM study_papers WHERE paper_id=?", (drop,))
         self.execute("UPDATE OR IGNORE matrix_rows SET paper_id=? WHERE paper_id=?", (keep, drop))
         self.execute("DELETE FROM matrix_rows WHERE paper_id=?", (drop,))
         if not self.one("SELECT 1 FROM chunks WHERE paper_id=? LIMIT 1", (keep,)):
@@ -473,6 +494,22 @@ class Database:
             (wid, pid, json.dumps(data), source, model, now_iso()),
         )
 
+    def edit_matrix_row(self, wid: str, pid: str, patch: dict) -> dict:
+        """Apply a hand edit (creating the row if needed) and mark it edited, so that later
+        extraction runs leave the user's wording alone."""
+        with self.tx():
+            row = self.one("SELECT data, source, model FROM matrix_rows WHERE workspace_id=? AND paper_id=?", (wid, pid))
+            data = json.loads(row["data"]) if row else {}
+            custom = {**(data.get("custom") or {}), **(patch.pop("custom", None) or {})}
+            data.update(patch)
+            data["custom"] = custom
+            data["edited"] = True
+            self.execute(
+                "INSERT OR REPLACE INTO matrix_rows (workspace_id, paper_id, data, source, model, extracted_at) VALUES (?,?,?,?,?,?)",
+                (wid, pid, json.dumps(data), row["source"] if row else "manual", row["model"] if row else "", now_iso()),
+            )
+        return self.matrix_rows(wid)[pid]
+
     # ── full-text chunks ──────────────────────────────────────────────────
 
     def replace_chunks(self, pid: str, chunks: list[tuple[str, str]]) -> None:
@@ -593,27 +630,6 @@ class Database:
 
     # ── gaps, critiques, chat ─────────────────────────────────────────────
 
-    def save_gap(self, wid: str, gap: dict) -> None:
-        self.execute(
-            "INSERT OR REPLACE INTO gaps (id, workspace_id, data, status, created_at) VALUES (?,?,?,?,?)",
-            (gap["id"], wid, json.dumps(gap), gap.get("status", "new"), gap.get("created_at") or now_iso()),
-        )
-
-    def gaps(self, wid: str, include_dismissed: bool = True) -> list[dict]:
-        where = "" if include_dismissed else "AND status!='dismissed'"
-        rows = self.query(f"SELECT data, status FROM gaps WHERE workspace_id=? {where} ORDER BY created_at DESC, rowid DESC", (wid,))
-        return [{**json.loads(r["data"]), "status": r["status"]} for r in rows]
-
-    def get_gap(self, wid: str, gid: str) -> dict | None:
-        row = self.one("SELECT data, status FROM gaps WHERE workspace_id=? AND id=?", (wid, gid))
-        return {**json.loads(row["data"]), "status": row["status"]} if row else None
-
-    def set_gap_status(self, wid: str, gid: str, status: str) -> None:
-        self.execute("UPDATE gaps SET status=? WHERE workspace_id=? AND id=?", (status, wid, gid))
-
-    def clear_unsaved_gaps(self, wid: str) -> None:
-        self.execute("DELETE FROM gaps WHERE workspace_id=? AND status IN ('new','ruled_out')", (wid,))
-
     def replace_subproblems(self, wid: str, subproblems: list[dict]) -> None:
         with self.tx():
             self.execute("DELETE FROM subproblems WHERE workspace_id=?", (wid,))
@@ -634,6 +650,109 @@ class Database:
         row = self.one("SELECT MAX(created_at) FROM subproblems WHERE workspace_id=?", (wid,))
         return row[0] if row else None
 
+    # ── studies ───────────────────────────────────────────────────────────
+
+    def create_study(self, wid: str, title: str, gap: str, subproblem: dict | None) -> str:
+        sid = new_id("t")
+        ts = now_iso()
+        self.execute(
+            "INSERT INTO studies (id, workspace_id, title, gap, subproblem, data, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            (sid, wid, title, gap, json.dumps(subproblem) if subproblem else None, "{}", ts, ts),
+        )
+        return sid
+
+    @staticmethod
+    def _study_dict(row: sqlite3.Row) -> dict:
+        d = dict(row)
+        d["subproblem"] = json.loads(d["subproblem"]) if d.get("subproblem") else None
+        d["data"] = json.loads(d.get("data") or "{}")
+        return d
+
+    def get_study(self, wid: str, sid: str) -> dict | None:
+        row = self.one("SELECT * FROM studies WHERE workspace_id=? AND id=?", (wid, sid))
+        return self._study_dict(row) if row else None
+
+    def list_studies(self, wid: str) -> list[dict]:
+        rows = self.query(
+            """SELECT s.*, (SELECT COUNT(*) FROM study_papers sp WHERE sp.study_id=s.id) AS paper_count,
+                      (SELECT COUNT(*) FROM study_papers sp WHERE sp.study_id=s.id AND sp.status='done') AS done_count
+               FROM studies s WHERE s.workspace_id=? ORDER BY s.updated_at DESC""",
+            (wid,),
+        )
+        return [self._study_dict(r) for r in rows]
+
+    def update_study(self, sid: str, **fields: Any) -> None:
+        cols, vals = [], []
+        for key, value in fields.items():
+            if key in ("data", "subproblem") and value is not None and not isinstance(value, str):
+                value = json.dumps(value)
+            cols.append(f"{key}=?")
+            vals.append(value)
+        cols.append("updated_at=?")
+        vals.append(now_iso())
+        self.execute(f"UPDATE studies SET {', '.join(cols)} WHERE id=?", (*vals, sid))
+
+    def delete_study(self, wid: str, sid: str) -> None:
+        with self.tx():
+            self.execute("DELETE FROM study_papers WHERE study_id=?", (sid,))
+            self.execute("DELETE FROM chat_messages WHERE workspace_id=? AND study_id=?", (wid, sid))
+            self.execute("DELETE FROM studies WHERE workspace_id=? AND id=?", (wid, sid))
+
+    def study_papers(self, sid: str) -> list[dict]:
+        rows = self.query(
+            """SELECT p.*, sp.position, sp.stage, sp.depth, sp.why, sp.look_for, sp.status AS read_status,
+                      sp.note AS study_note, sp.added_by
+               FROM study_papers sp JOIN papers p ON p.id = sp.paper_id
+               WHERE sp.study_id=? ORDER BY sp.position, sp.added_at""",
+            (sid,),
+        )
+        return [self._paper_dict(r) for r in rows]
+
+    def set_study_plan(self, sid: str, items: list[dict]) -> None:
+        """Install a (re)generated plan without losing the reader's work: notes and reading status
+        survive, papers the reader added by hand stay, and a dropped paper is only removed if the
+        reader has not touched it."""
+        with self.tx():
+            existing = {r["paper_id"]: dict(r) for r in self.query("SELECT * FROM study_papers WHERE study_id=?", (sid,))}
+            planned = {item["paper_id"] for item in items}
+            for pid, row in existing.items():
+                untouched = row["status"] == "todo" and not (row["note"] or "").strip()
+                if pid not in planned and row["added_by"] == "plan" and untouched:
+                    self.execute("DELETE FROM study_papers WHERE study_id=? AND paper_id=?", (sid, pid))
+            for position, item in enumerate(items):
+                if item["paper_id"] in existing:
+                    self.execute(
+                        "UPDATE study_papers SET position=?, stage=?, depth=?, why=?, look_for=? WHERE study_id=? AND paper_id=?",
+                        (position, item["stage"], item["depth"], item["why"], item["look_for"], sid, item["paper_id"]),
+                    )
+                else:
+                    self.execute(
+                        "INSERT INTO study_papers (study_id, paper_id, position, stage, depth, why, look_for, added_by, added_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                        (sid, item["paper_id"], position, item["stage"], item["depth"], item["why"], item["look_for"], "plan", now_iso()),
+                    )
+            self.execute("UPDATE studies SET updated_at=? WHERE id=?", (now_iso(), sid))
+
+    def add_study_paper(self, sid: str, pid: str, stage: str = "context", why: str = "") -> bool:
+        position = int(self.one("SELECT COALESCE(MAX(position), -1) + 1 FROM study_papers WHERE study_id=?", (sid,))[0])
+        cur = self.execute(
+            "INSERT OR IGNORE INTO study_papers (study_id, paper_id, position, stage, depth, why, added_by, added_at) VALUES (?,?,?,?,?,?,?,?)",
+            (sid, pid, position, stage, "read", why, "user", now_iso()),
+        )
+        self.execute("UPDATE studies SET updated_at=? WHERE id=?", (now_iso(), sid))
+        return cur.rowcount > 0
+
+    def set_study_paper(self, sid: str, pid: str, **fields: Any) -> None:
+        allowed = {k: v for k, v in fields.items() if k in ("status", "note", "stage", "depth", "why", "look_for", "position")}
+        if not allowed:
+            return
+        sets = ", ".join(f"{k}=?" for k in allowed)
+        self.execute(f"UPDATE study_papers SET {sets} WHERE study_id=? AND paper_id=?", (*allowed.values(), sid, pid))
+        self.execute("UPDATE studies SET updated_at=? WHERE id=?", (now_iso(), sid))
+
+    def remove_study_paper(self, sid: str, pid: str) -> None:
+        self.execute("DELETE FROM study_papers WHERE study_id=? AND paper_id=?", (sid, pid))
+        self.execute("UPDATE studies SET updated_at=? WHERE id=?", (now_iso(), sid))
+
     def save_critique(self, wid: str, critique: dict) -> None:
         self.execute(
             "INSERT OR REPLACE INTO critiques (id, workspace_id, data, created_at) VALUES (?,?,?,?)",
@@ -647,24 +766,26 @@ class Database:
     def delete_critique(self, wid: str, cid: str) -> None:
         self.execute("DELETE FROM critiques WHERE workspace_id=? AND id=?", (wid, cid))
 
-    def add_chat_message(self, wid: str, role: str, content: str, sources: list[dict], scope: dict | None) -> dict:
+    def add_chat_message(self, wid: str, role: str, content: str, sources: list[dict], scope: dict | None,
+                         study_id: str | None = None) -> dict:
         msg = {"id": new_id("m"), "role": role, "content": content, "sources": sources, "scope": scope, "created_at": now_iso()}
         self.execute(
-            "INSERT INTO chat_messages (id, workspace_id, role, content, sources, scope, created_at) VALUES (?,?,?,?,?,?,?)",
-            (msg["id"], wid, role, content, json.dumps(sources), json.dumps(scope) if scope else None, msg["created_at"]),
+            "INSERT INTO chat_messages (id, workspace_id, role, content, sources, scope, created_at, study_id) VALUES (?,?,?,?,?,?,?,?)",
+            (msg["id"], wid, role, content, json.dumps(sources), json.dumps(scope) if scope else None, msg["created_at"], study_id),
         )
         return msg
 
-    def chat_messages(self, wid: str) -> list[dict]:
-        rows = self.query("SELECT * FROM chat_messages WHERE workspace_id=? ORDER BY rowid", (wid,))
+    def chat_messages(self, wid: str, study_id: str | None = None) -> list[dict]:
+        """One thread per study, plus the workspace-wide thread (study_id None)."""
+        rows = self.query("SELECT * FROM chat_messages WHERE workspace_id=? AND study_id IS ? ORDER BY rowid", (wid, study_id))
         return [
             {"id": r["id"], "role": r["role"], "content": r["content"], "sources": json.loads(r["sources"] or "[]"),
              "scope": json.loads(r["scope"]) if r["scope"] else None, "created_at": r["created_at"]}
             for r in rows
         ]
 
-    def clear_chat(self, wid: str) -> None:
-        self.execute("DELETE FROM chat_messages WHERE workspace_id=?", (wid,))
+    def clear_chat(self, wid: str, study_id: str | None = None) -> None:
+        self.execute("DELETE FROM chat_messages WHERE workspace_id=? AND study_id IS ?", (wid, study_id))
 
     # ── event log ─────────────────────────────────────────────────────────
 

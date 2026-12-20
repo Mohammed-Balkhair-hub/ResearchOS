@@ -11,8 +11,6 @@ Set RESEARCHOS_DATA_DIR to relocate it (tests and portable installs do).
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import os
 import secrets
@@ -31,9 +29,9 @@ VERSION = __version__
 DEFAULT_PORT = 8787
 
 Provider = Literal["gemini", "openai", "anthropic", "openrouter"]
-Tier = Literal["lite", "workhorse", "reasoning"]
+Tier = Literal["lite", "reader", "workhorse", "reasoning"]
 PROVIDERS: tuple[str, ...] = ("gemini", "openai", "anthropic", "openrouter")
-TIERS: tuple[str, ...] = ("lite", "workhorse", "reasoning")
+TIERS: tuple[str, ...] = ("lite", "reader", "workhorse", "reasoning")
 
 
 # ───────────────────────────── Paths ─────────────────────────────
@@ -75,8 +73,10 @@ def markdown_dir() -> Path:
 # ───────────────────────────── Provider presets ─────────────────────────────
 #
 # Lite      → abstract triage, stance checks, labels (many small calls)
-# Workhorse → parallel PDF → matrix extraction
-# Reasoning → gap synthesis, grounded chat, adversarial critique
+# Reader    → reads every full PDF into the comparison matrix. By far the most tokens of a run, and
+#             a find-and-copy task, so the presets put a cheap model here: a first run costs cents.
+# Workhorse → analysis: assessing sub-problems, curating reading plans, drafting notes
+# Reasoning → splitting a field into sub-problems, tutor chat, adversarial critique
 #
 # Model line-ups move fast. These are defaults only: every tier accepts any model ID, the
 # Settings dialog offers the provider's live model list, and "Test" verifies a model in one call.
@@ -84,21 +84,21 @@ def markdown_dir() -> Path:
 PRESETS: dict[str, dict] = {
     "gemini": {
         "label": "Google Gemini",
-        "models": {"lite": "gemini-3.1-flash-lite", "workhorse": "gemini-3.8-flash", "reasoning": "gemini-3.1-pro-preview"},
+        "models": {"lite": "gemini-3.1-flash-lite", "reader": "gemini-3.1-flash-lite", "workhorse": "gemini-3.8-flash", "reasoning": "gemini-3.1-pro-preview"},
         "key_url": "https://aistudio.google.com/apikey",
         "suggestions": ["gemini-4-carbon", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"],
         "module": "google.genai",
     },
     "openai": {
         "label": "OpenAI",
-        "models": {"lite": "gpt-6-luna", "workhorse": "gpt-6.1-terra", "reasoning": "gpt-6.2-sol"},
+        "models": {"lite": "gpt-6-luna", "reader": "gpt-6-luna", "workhorse": "gpt-6.1-terra", "reasoning": "gpt-6.2-sol"},
         "key_url": "https://platform.openai.com/api-keys",
         "suggestions": ["gpt-6.3-astra", "gpt-5.4-mini", "gpt-5.4", "gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "gpt-4o"],
         "module": "openai",
     },
     "anthropic": {
         "label": "Anthropic Claude",
-        "models": {"lite": "claude-haiku-5-5", "workhorse": "claude-sonnet-5-5", "reasoning": "claude-opus-5-5"},
+        "models": {"lite": "claude-haiku-5-5", "reader": "claude-haiku-5-5", "workhorse": "claude-sonnet-5-5", "reasoning": "claude-opus-5-5"},
         "key_url": "https://platform.claude.com/settings/keys",
         "suggestions": ["claude-fable-5-2", "claude-sonnet-5", "claude-opus-5", "claude-haiku-4-5"],
         "module": "anthropic",
@@ -107,6 +107,7 @@ PRESETS: dict[str, dict] = {
         "label": "OpenRouter",
         "models": {
             "lite": "google/gemini-3.1-flash-lite",
+            "reader": "google/gemini-3.1-flash-lite",
             "workhorse": "anthropic/claude-sonnet-5.5",
             "reasoning": "anthropic/claude-opus-5.5",
         },
@@ -181,6 +182,7 @@ def price_for(model: str) -> tuple[float, float] | None:
 
 class TierModels(BaseModel):
     lite: str = PRESETS["gemini"]["models"]["lite"]
+    reader: str = PRESETS["gemini"]["models"]["reader"]
     workhorse: str = PRESETS["gemini"]["models"]["workhorse"]
     reasoning: str = PRESETS["gemini"]["models"]["reasoning"]
 
@@ -193,10 +195,12 @@ class Settings(BaseModel):
     openalex_api_key: str = ""
     pdf_parser: Literal["pymupdf4llm", "marker"] = "pymupdf4llm"
     lan_enabled: bool = False
-    lan_pin: str = Field(default_factory=lambda: f"{secrets.randbelow(10**6):06d}")
+    # Devices paired over the local network: {id, name, token_hash, created_at, last_seen}. Managed by
+    # core/pairing.py; never accepted from, or sent to, a client.
+    devices: list[dict] = Field(default_factory=list)
     run_budget_usd: float = 2.0
     max_pdf_papers: int = 20
-    # Never sent to clients: signs LAN session tokens.
+    # Never sent to clients.
     secret: str = Field(default_factory=lambda: secrets.token_hex(32))
 
 
@@ -215,7 +219,13 @@ def load_settings() -> Settings:
         settings = Settings()
         if path.exists():
             try:
-                settings = Settings.model_validate(json.loads(path.read_text("utf-8")))
+                raw = json.loads(path.read_text("utf-8"))
+                # Settings written before the Reader tier existed: give it the provider's cheap default
+                # rather than silently inheriting another provider's model ID.
+                models = raw.get("models") if isinstance(raw, dict) else None
+                if isinstance(models, dict) and not models.get("reader"):
+                    models["reader"] = PRESETS.get(raw.get("provider", "gemini"), PRESETS["gemini"])["models"]["reader"]
+                settings = Settings.model_validate(raw)
             except Exception:
                 # A corrupt file must not brick the app; keep it for inspection and start fresh.
                 path.replace(path.with_suffix(".corrupt.json"))
@@ -255,7 +265,7 @@ def update_settings(partial: dict) -> Settings:
             return new.strip()
 
         for key, value in partial.items():
-            if key in ("secret",) or key not in current:
+            if key in ("secret", "devices") or key not in current:
                 continue
             if key == "api_keys" and isinstance(value, dict):
                 for provider, key_value in value.items():
@@ -267,10 +277,6 @@ def update_settings(partial: dict) -> Settings:
                 for tier in TIERS:
                     if isinstance(value.get(tier), str) and value[tier].strip():
                         current["models"][tier] = value[tier].strip()
-            elif key == "lan_pin":
-                pin = "".join(ch for ch in str(value) if ch.isdigit())[:8]
-                if len(pin) >= 4:
-                    current["lan_pin"] = pin
             else:
                 current[key] = value
         settings = Settings.model_validate(current)
@@ -283,7 +289,7 @@ def update_settings(partial: dict) -> Settings:
 
 def public_settings(settings: Settings) -> dict:
     """What the frontend may see: secrets masked, signing secret removed."""
-    data = settings.model_dump(exclude={"secret"})
+    data = settings.model_dump(exclude={"secret", "devices"})
     data["api_keys"] = {p: mask(settings.api_keys.get(p, "")) for p in PROVIDERS}
     data["semantic_scholar_api_key"] = mask(settings.semantic_scholar_api_key)
     data["openalex_api_key"] = mask(settings.openalex_api_key)
@@ -297,16 +303,17 @@ def reset_cache() -> None:
         _cache = None
 
 
-# ───────────────────────────── LAN auth ─────────────────────────────
+# ───────────────────────────── Network ─────────────────────────────
 
 
-def session_token(settings: Settings) -> str:
-    """Deterministic per (secret, PIN): changing the PIN revokes every paired device."""
-    return hmac.new(settings.secret.encode(), f"session:{settings.lan_pin}".encode(), hashlib.sha256).hexdigest()
-
-
-def token_valid(settings: Settings, token: str) -> bool:
-    return bool(token) and hmac.compare_digest(token, session_token(settings))
+def set_devices(devices: list[dict]) -> Settings:
+    """Persist the paired-device list (the only writer is core/pairing.py)."""
+    global _cache
+    with _lock:
+        settings = load_settings().model_copy(update={"devices": devices})
+        _cache = settings
+        _write(settings)
+        return settings
 
 
 def lan_addresses() -> list[str]:

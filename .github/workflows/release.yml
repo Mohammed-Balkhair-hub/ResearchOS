@@ -28,15 +28,11 @@ jobs:
         run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "ResearchOS ${TAG#v}" --notes-file notes.md
 
   macos:
-    name: macOS (${{ matrix.name }})
+    # Apple Silicon only: the PDF and layout libraries no longer publish Intel macOS wheels, so an
+    # Intel build cannot be produced reliably. Intel Macs run from source (see the README).
+    name: macOS (Apple Silicon)
     needs: release
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: Apple Silicon, runner: macos-latest, arch: arm64, asset: ResearchOS-macOS-AppleSilicon.dmg }
-          - { name: Intel, runner: macos-26-intel, arch: x86_64, asset: ResearchOS-macOS-Intel.dmg }
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -46,13 +42,13 @@ jobs:
         with:
           node-version: 22
       - name: Build the app and disk image
-        run: PYTHON=python3 packaging/build_mac.sh --arch ${{ matrix.arch }}
+        run: PYTHON=python3 packaging/build_mac.sh --arch arm64
       - name: Check the bundle
         run: dist/ResearchOS.app/Contents/MacOS/ResearchOS --selfcheck
       - name: Upload to the release
         run: |
-          mv dist/ResearchOS.dmg "${{ matrix.asset }}"
-          gh release upload "$TAG" "${{ matrix.asset }}" --clobber
+          mv dist/ResearchOS.dmg ResearchOS-macOS-AppleSilicon.dmg
+          gh release upload "$TAG" ResearchOS-macOS-AppleSilicon.dmg --clobber
 
   windows:
     name: Windows (x64)

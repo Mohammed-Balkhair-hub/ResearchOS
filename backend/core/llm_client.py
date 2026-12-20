@@ -39,7 +39,7 @@ _FALLBACK_BETA = "server-side-fallback-2026-07-01"
 _FALLBACK_MODELS = ("claude-opus-5", "claude-sonnet-5-5", "claude-fable-5", "claude-mythos-5")
 
 _TRANSIENT_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
-_CONCURRENCY = {"lite": 8, "workhorse": 4, "reasoning": 2}
+_CONCURRENCY = {"lite": 8, "reader": 4, "workhorse": 4, "reasoning": 2}
 
 
 class LLMError(Exception):

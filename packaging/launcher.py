@@ -60,7 +60,7 @@ def _selfcheck() -> int:
     import main as backend
 
     report: dict[str, object] = {"frozen": bool(getattr(sys, "frozen", False)), "frontend": str(backend.frontend_dir() or "")}
-    for name in ("webview", "pymupdf", "pymupdf4llm", "networkx", "anthropic", "openai", "google.genai", "uvicorn"):
+    for name in ("webview", "pymupdf", "pymupdf4llm", "networkx", "segno", "anthropic", "openai", "google.genai", "uvicorn"):
         try:
             module = importlib.import_module(name)
             report[name] = getattr(module, "__version__", "ok")

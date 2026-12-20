@@ -23,7 +23,7 @@ from .llm_client import LLMClient, LLMContext, LLMError
 from .pdf_extractor import is_reference_section
 from .runtime import RunContext
 from .schemas import (
-    ChatScope, DeltaAlert, LLMCritique, LLMGapImpact, LLMQueries, PaperRecord,
+    ChatScope, LLMCritique, LLMQueries, PaperRecord,
 )
 
 _WORD = re.compile(r"[a-z0-9][a-z0-9\-]{2,}")
@@ -138,50 +138,127 @@ def _public_sources(sources: list[dict]) -> list[dict]:
     ]
 
 
-async def chat_stream(llm: LLMClient, db: Database, wid: str, message: str, scope: ChatScope) -> AsyncIterator[dict]:
-    """Yield ChatStreamEvent dicts: sources → delta… → done (or error)."""
+_TUTOR_SYSTEM = (
+    "You are a patient, rigorous tutor helping a researcher master the literature around one research gap. You teach "
+    "from the numbered sources provided and from nothing else.\n"
+    "Rules:\n"
+    "- Support every factual claim about a paper with a citation like [3], placed right after the claim. Cite only source "
+    "numbers that exist. If the sources do not say something, say so; never fill gaps from memory.\n"
+    "- Explain so that it sticks: start from the problem, give the key idea in plain words before the formalism, define "
+    "terms the first time they appear, and use a small concrete example when it helps.\n"
+    "- When asked to explain a paper, cover: the problem, the key idea, how it works, the evidence (datasets, metrics, "
+    "numbers), its limits, and what it means for the gap being studied.\n"
+    "- Be honest about weaknesses and about what a result does not show. Separate what the authors claim from what they "
+    "demonstrate.\n"
+    "- Connect papers to each other when the sources allow: who builds on whom, who disagrees.\n"
+    "- Write in Markdown; use tables for comparisons; write mathematics in LaTeX, inline as $...$ and display as $$...$$.\n"
+    "- When the reader asks to be quizzed, ask one question at a time and wait for their answer."
+)
+
+
+def _walkthrough_sources(db: Database, paper: dict, budget: int = 48_000) -> list[dict]:
+    """The whole paper, in order, as a handful of numbered blocks: for explaining one paper a
+    keyword search over its passages would miss most of it."""
+    blocks: list[dict] = []
+    current, section, size, total = [], "", 0, 0
+    for chunk in db.paper_chunks(paper["id"]):
+        if is_reference_section(chunk["section"]) or total >= budget:
+            break
+        if size + len(chunk["text"]) > 4500 and current:
+            blocks.append({"paper": paper, "section": section or "Full text", "text": "\n\n".join(current)})
+            current, size = [], 0
+        if not current:
+            section = chunk["section"]
+        current.append(chunk["text"])
+        size += len(chunk["text"])
+        total += len(chunk["text"])
+    if current:
+        blocks.append({"paper": paper, "section": section or "Full text", "text": "\n\n".join(current)})
+    return blocks
+
+
+async def chat_stream(llm: LLMClient, db: Database, wid: str, message: str, scope: ChatScope,
+                      study_id: str | None = None) -> AsyncIterator[dict]:
+    """Yield ChatStreamEvent dicts: sources → delta… → done (or error).
+
+    With `study_id` the conversation belongs to that study: it is grounded in the study's papers,
+    kept in the study's own thread, and answered in a tutor's manner."""
     ws = db.get_workspace(wid) or {}
-    history = db.chat_messages(wid)[-6:]
+    study = db.get_study(wid, study_id) if study_id else None
+    study_papers = db.study_papers(study_id) if study else []
+    if study and not scope.paper_ids:
+        scope = ChatScope(paper_ids=[p["id"] for p in study_papers], cluster_ids=[])
+    history = db.chat_messages(wid, study_id)[-6:]
     last_user = next((m["content"] for m in reversed(history) if m["role"] == "user"), "")
     # Short follow-ups ("and its limitations?") need the previous question to retrieve well.
     hint = last_user if len(message.split()) < 7 else ""
-    sources = retrieve(db, wid, message, scope, hint)
+
+    sources: list[dict] = []
+    single = None
+    if study and len(scope.paper_ids) == 1:
+        single = next((p for p in study_papers if p["id"] == scope.paper_ids[0]), None) or db.workspace_paper(wid, scope.paper_ids[0])
+        if single and single["pdf_status"] == "parsed":
+            sources = _walkthrough_sources(db, single)
+    if not sources:
+        sources = retrieve(db, wid, message, scope, hint)
     public = _public_sources(sources)
     yield {"type": "sources", "sources": public}
 
     scope_dict = scope.model_dump()
-    user_msg = db.add_chat_message(wid, "user", message, [], scope_dict)
+    user_msg = db.add_chat_message(wid, "user", message, [], scope_dict, study_id)
     if not sources:
         text = (
             "There is nothing to ground an answer on yet: the selected scope has no papers with an abstract or parsed "
-            "full text. Build the map (or widen the scope) and ask again."
+            "full text. " + ("Build the reading plan first." if study else "Build the map (or widen the scope) and ask again.")
         )
         yield {"type": "delta", "text": text}
-        yield {"type": "done", "message": db.add_chat_message(wid, "assistant", text, [], scope_dict)}
+        yield {"type": "done", "message": db.add_chat_message(wid, "assistant", text, [], scope_dict, study_id)}
         return
 
     blocks = "\n\n".join(
         f"[{i + 1}] {s['paper']['title']} — {_authors_short(s['paper'])} ({s['paper']['year'] or 'n.d.'}) · {s['section']}\n{s['text']}"
         for i, s in enumerate(sources)
     )
-    overview = _map_overview(db, wid, db.workspace_papers(wid))
     transcript = "\n".join(f"{m['role'].upper()}: {m['content'][:1200]}" for m in history)
-    scope_note = (
-        f"{len(scope.paper_ids)} selected paper(s)" if scope.paper_ids
-        else f"{len(scope.cluster_ids)} selected cluster(s)" if scope.cluster_ids else "the whole workspace"
-    )
+    if study:
+        reading = "\n".join(
+            f"- {p['title']} ({p['year'] or 'n.d.'}) — {p['stage']}, {p['read_status']}" for p in study_papers[:30]
+        )
+        focus = ""
+        if single:
+            own = next((p for p in study_papers if p["id"] == single["id"]), None)
+            focus = f"The reader is asking about one paper: {single['title']}." + (
+                f" It is on their plan because: {own['why']}" if own and own.get("why") else "") + "\n"
+            if single["pdf_status"] != "parsed":
+                focus += "Only its abstract and extracted facts are available, not the full text: say so if detail is missing.\n"
+        context = (
+            f"The gap being studied: {study['gap']}\n"
+            + (f"Sub-problem: {(study['subproblem'] or {}).get('name', '')}\n" if study["subproblem"] else "")
+            + f"\nThe reader's reading plan:\n{reading}\n\n{focus}"
+        )
+        system = _TUTOR_SYSTEM
+    else:
+        overview = _map_overview(db, wid, db.workspace_papers(wid))
+        scope_note = (
+            f"{len(scope.paper_ids)} selected paper(s)" if scope.paper_ids
+            else f"{len(scope.cluster_ids)} selected cluster(s)" if scope.cluster_ids else "the whole workspace"
+        )
+        context = (
+            f"Research direction of this workspace: {ws.get('query', '')}\n"
+            f"Scope of this question: {scope_note}.\n"
+            + (f"\nMap overview (clusters):\n{overview}\n" if overview else "")
+        )
+        system = _CHAT_SYSTEM
     prompt = (
-        f"Research direction of this workspace: {ws.get('query', '')}\n"
-        f"Scope of this question: {scope_note}.\n"
-        + (f"\nMap overview (clusters):\n{overview}\n" if overview else "")
+        context
         + f"\n<sources>\n{blocks}\n</sources>\n"
         + (f"\n<conversation_so_far>\n{transcript}\n</conversation_so_far>\n" if transcript else "")
         + f"\nQuestion: {message}"
     )
     answer = ""
     try:
-        async for delta in llm.stream("reasoning", prompt, system=_CHAT_SYSTEM, purpose="grounded_chat",
-                                      ctx=LLMContext(workspace_id=wid), max_tokens=6000):
+        async for delta in llm.stream("reasoning", prompt, system=system, purpose="study_tutor" if study else "grounded_chat",
+                                      ctx=LLMContext(workspace_id=wid), max_tokens=7000 if study else 6000):
             answer += delta
             yield {"type": "delta", "text": delta}
     except LLMError as exc:
@@ -194,7 +271,7 @@ async def chat_stream(llm: LLMClient, db: Database, wid: str, message: str, scop
         return
     cited = {int(n) for group in re.findall(r"\[(\d+(?:\s*[,;]\s*\d+)*)\]", answer) for n in re.split(r"\s*[,;]\s*", group)}
     kept = [s for s in public if s["n"] in cited] or public[:6]
-    yield {"type": "done", "message": db.add_chat_message(wid, "assistant", answer, kept, scope_dict)}
+    yield {"type": "done", "message": db.add_chat_message(wid, "assistant", answer, kept, scope_dict, study_id)}
 
 
 # ───────────────────────────── Live prior-work search ─────────────────────────────
@@ -387,42 +464,3 @@ async def critique_idea(ctx: RunContext, idea: str) -> dict:
     db.save_critique(wid, critique)
     ctx.emit({"type": "critique_done", "id": critique["id"]})
     return critique
-
-
-# ───────────────────────────── Delta impact on saved gaps ─────────────────────────────
-
-
-async def gap_impact_alerts(ctx: RunContext, new_paper_ids: list[str]) -> list[DeltaAlert]:
-    """After an incremental update: do any newly found papers close (part of) a gap the user kept?"""
-    db, wid = ctx.db, ctx.wid
-    gaps = [g for g in db.gaps(wid) if g["status"] not in ("dismissed", "ruled_out")][:10]
-    papers = [p for p in (db.get_paper(pid) for pid in new_paper_ids) if p and (p["abstract"] or p["tldr"])][:25]
-    if not gaps or not papers or not ctx.llm.ready():
-        return []
-    try:
-        result = await ctx.llm.structured(
-            "lite", LLMGapImpact,
-            "Open research gaps the user is tracking:\n"
-            + "\n".join(f"G{i + 1}. {g['title']} — {g['description'][:300]}" for i, g in enumerate(gaps))
-            + "\n\nNewly published papers:\n"
-            + "\n\n".join(f"P{i + 1}. {p['title']} ({p['year'] or 'n.d.'})\n{(p['abstract'] or p['tldr'])[:600]}" for i, p in enumerate(papers))
-            + "\n\nList only the (gap, paper) pairs where the paper addresses or partially addresses the gap. Use the "
-            "numbers after G and P. Most pairs are unrelated; return an empty list if none apply.",
-            system="You track whether new publications close open research gaps. Be literal about what each abstract claims.",
-            purpose="delta_gap_impact", ctx=ctx.billing, max_tokens=2000,
-        )
-    except LLMError as exc:
-        ctx.log(f"Gap-impact check skipped: {exc}", "warn")
-        return []
-    alerts = []
-    for item in result.items:
-        if item.relation == "none" or not (1 <= item.gap_n <= len(gaps)) or not (1 <= item.paper_n <= len(papers)):
-            continue
-        gap, paper = gaps[item.gap_n - 1], papers[item.paper_n - 1]
-        alerts.append(DeltaAlert(
-            severity="high" if item.relation == "addresses" else "medium", kind="gap_overlap",
-            title=("New paper may close a gap you are tracking" if item.relation == "addresses" else "New paper overlaps a tracked gap"),
-            detail=f"“{paper['title']}” → gap “{gap['title']}”. {item.note}".strip(),
-            paper_id=paper["id"], gap_id=gap["id"],
-        ))
-    return alerts

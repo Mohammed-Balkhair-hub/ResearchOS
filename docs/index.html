@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ResearchOS — map a research field and find what is actually open</title>
-<meta name="description" content="ResearchOS is a free, local-first desktop app that maps the literature of a research direction, reads the papers into a comparison matrix, audits citations and finds research gaps that survive a prior-work hunt.">
+<meta name="description" content="ResearchOS is a free, local-first desktop app that maps the literature of a research direction, measures which parts of the field are still open, and helps you master the gap you choose with a reading plan, a tutor and organised notes.">
 <meta property="og:title" content="ResearchOS">
 <meta property="og:description" content="Map a research field. Find what is actually open. Free, open source, runs on your computer.">
 <meta property="og:type" content="website">
@@ -92,7 +92,7 @@
   .split figcaption { font-size: 13px; color: var(--ink-2); padding: 10px 14px; background: var(--surface); border-top: 1px solid var(--line); }
 
   /* Download */
-  .dl { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .dl { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(260px, 360px)); }
   .dl .card { display: flex; flex-direction: column; gap: 6px; position: relative; }
   .dl .card.rec { border-color: var(--orange); box-shadow: 0 0 0 3px rgba(240, 144, 33, 0.16); }
   .dl h3 { margin: 12px 0 0; }
@@ -148,7 +148,7 @@
   <div class="hero">
     <div class="wrap">
       <h1>Map a research field. Find what is <em>actually open</em>.</h1>
-      <p class="sub">ResearchOS turns a research direction into a citation map, a comparison matrix of the papers, a citation audit and research gaps that have survived a hunt for the paper that already solved them. It runs on your computer.</p>
+      <p class="sub">ResearchOS turns a research direction into a citation map and a comparison matrix, measures which sub-problems are still open, and then helps you master the gap you choose: a reading plan, a tutor grounded in the papers, and notes you can take anywhere. It runs on your computer.</p>
       <div class="actions">
         <a class="btn btn-primary" id="hero-download" href="#download">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
@@ -191,14 +191,14 @@
           <p>For each citation it finds the actual sentence and classifies the stance: supporting, critiquing, extending or just mentioning. You see who disputes whom, with the quote.</p>
         </div>
         <div class="card">
-          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/><path d="M9 11h6M9 14.5h4"/></svg></div>
-          <h3>Grounded chat</h3>
-          <p>Ask questions across the papers you choose. Every claim carries a numbered citation back to the passage it came from. Mathematics renders properly.</p>
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.500 3H20v15H6.500A2.500 2.500 0 0 0 4 20.500Z"/><path d="M4 20.500A2.500 2.500 0 0 0 6.500 23H20"/><path d="M8.500 8h7M8.500 12h5"/></svg></div>
+          <h3>Study a gap</h3>
+          <p>Pick an open problem and get a reading plan sized to the niche, never padded. A tutor explains each paper from its full text, and your notes for that gap stay in one place.</p>
         </div>
         <div class="card">
-          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14.5 4.5 5 5M4 20l1.2-4.8L16 4.4a2 2 0 0 1 2.8 0l.8.8a2 2 0 0 1 0 2.8L8.8 18.8 4 20Z"/><path d="m3 3 4 4M7 3 3 7"/></svg></div>
-          <h3>Stress-test an idea</h3>
-          <p>Describe your idea and a hostile reviewer searches for prior work, then lists fatal flaws, weaknesses with fixes, hard questions and the cheapest experiment that could kill it.</p>
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="3" width="12" height="15" rx="2"/><path d="M16 21H6a2 2 0 0 1-2-2V8"/><path d="M11.500 8h5M11.500 12h5"/></svg></div>
+          <h3>Take the context anywhere</h3>
+          <p>One button collects the gap, the state of the sub-field, the reading list, the facts from each paper and your notes into a brief you can paste into any assistant.</p>
         </div>
         <div class="card">
           <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20v-4h-4"/></svg></div>
@@ -215,14 +215,14 @@
         <div>
           <div class="head">
             <p class="eyebrow">Finding gaps</p>
-            <h2>Gaps are proposed only where the field is young, and only if they survive</h2>
-            <p class="lead">A gap suggested from a broad overview often turns out to be solved. The frontier scan goes deep first and tries to refute every gap before showing it.</p>
+            <h2>Find where the field is young, then master the gap you choose</h2>
+            <p class="lead">A gap read off a broad overview is often already solved. ResearchOS measures each sub-problem from its own literature, shows what is still open, and leaves the ideas to you.</p>
           </div>
           <ol class="steps">
             <li><div><h3>Split the field into sub-problems</h3><p>Concrete lines of work, each searched in depth with its own queries.</p></div></li>
             <li><div><h3>Measure how settled each one is</h3><p>Literature size, growth year by year, age and existing surveys give a stage: emerging, growing, maturing or saturated.</p></div></li>
-            <li><div><h3>State gaps as claims one paper could refute</h3><p>Only inside young, accelerating sub-problems with identified open aspects.</p></div></li>
-            <li><div><h3>Hunt for the refuting paper</h3><p>Two search rounds per claim. Solved gaps are ruled out and shown with the paper that did it; partly solved ones are narrowed to what is left.</p></div></li>
+            <li><div><h3>See what is solved and what is open</h3><p>For every sub-problem, with the papers behind each point.</p></div></li>
+            <li><div><h3>Pick a gap and study it</h3><p>A staged reading plan, a matrix you can edit, a tutor chat and notes. When you are ready, take the whole context to the assistant you think best with.</p></div></li>
           </ol>
         </div>
         <figure>
@@ -243,15 +243,8 @@
       <div class="dl">
         <div class="card" data-os="mac-arm" data-asset="ResearchOS-macOS-AppleSilicon.dmg">
           <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2 20h20"/></svg></div>
-          <h3>macOS · Apple Silicon</h3>
-          <p class="req">M1 or later, macOS 11+</p>
-          <p class="size" data-size></p>
-          <a class="btn btn-marine" data-link href="https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/latest">Download .dmg</a>
-        </div>
-        <div class="card" data-os="mac-intel" data-asset="ResearchOS-macOS-Intel.dmg">
-          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2 20h20"/></svg></div>
-          <h3>macOS · Intel</h3>
-          <p class="req">Intel Mac, macOS 11+</p>
+          <h3>macOS</h3>
+          <p class="req">Apple Silicon (M1 or later), macOS 11+</p>
           <p class="size" data-size></p>
           <a class="btn btn-marine" data-link href="https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/latest">Download .dmg</a>
         </div>
@@ -284,11 +277,11 @@
         <details>
           <summary>Use it on an iPad</summary>
           <div class="body">
-            <p>The iPad connects to ResearchOS running on your Mac or PC. In the desktop app open <strong>Settings → iPad access</strong>, turn it on and restart when asked. Then open the address it shows in Safari on the iPad, enter the PIN, and use <strong>Share → Add to Home Screen</strong>.</p>
+            <p>The iPad connects to ResearchOS running on your Mac or PC, on the same network. In the desktop app open <strong>Settings → iPad access</strong>, turn it on and restart when asked. Scan the QR code it shows with the iPad camera (or type the one-time code), then use <strong>Share → Add to Home Screen</strong>. Each device can be removed again from the same place.</p>
           </div>
         </details>
         <details>
-          <summary>Run from source (macOS, Windows, Linux)</summary>
+          <summary>Run from source (Intel Macs, Linux, or any platform)</summary>
           <div class="body">
             <p>Requires Python 3.11+ and Node.js 20+.</p>
             <pre><code>git clone https://github.com/Mohammed-Balkhair-hub/ResearchOS.git

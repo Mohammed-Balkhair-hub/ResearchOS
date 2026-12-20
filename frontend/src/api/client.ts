@@ -14,15 +14,20 @@
 // ───────────────────────────── Domain types ─────────────────────────────
 
 export type Provider = 'gemini' | 'openai' | 'anthropic' | 'openrouter';
-export type Tier = 'lite' | 'workhorse' | 'reasoning';
+export type Tier = 'lite' | 'reader' | 'workhorse' | 'reasoning';
 export type Stance = 'supporting' | 'contrasting' | 'extending' | 'mentioning';
 export type PaperRole = 'seed' | 'neighbor' | 'manual';
 export type PdfStatus = 'none' | 'parsed' | 'failed' | 'unavailable';
-export type JobKind = 'build' | 'update' | 'extract' | 'audit' | 'gaps' | 'critique';
+/** 'gaps' is the frontier scan (sub-problems and their open aspects). */
+export type JobKind = 'build' | 'update' | 'extract' | 'audit' | 'gaps' | 'critique' | 'study_plan' | 'study_notes';
 export type JobStatus = 'running' | 'done' | 'error' | 'cancelled';
 
 export interface TierModels {
+  /** Many small calls: triage, labels, stance checks. */
   lite: string;
+  /** Reads every full PDF into the matrix. The highest-volume tier, so the default is a cheap model. */
+  reader: string;
+  /** Analysis: assessing sub-problems, curating reading plans, drafting notes. */
   workhorse: string;
   reasoning: string;
 }
@@ -38,7 +43,6 @@ export interface Settings {
   pdf_parser: 'pymupdf4llm' | 'marker';
   /** Bind to 0.0.0.0 so an iPad on the same network (or Tailscale) can connect. Needs a restart to apply. */
   lan_enabled: boolean;
-  lan_pin: string;
   /** Hard stop for a single job, in USD. 0 disables the guard. */
   run_budget_usd: number;
   /** How many of the top-ranked papers get their PDF fetched and parsed per run. */
@@ -106,11 +110,12 @@ export interface JobInfo {
 
 export interface DeltaAlert {
   severity: 'high' | 'medium' | 'info';
-  kind: 'critique' | 'gap_overlap' | 'high_impact' | 'retraction' | 'cluster_shift';
+  /** 'study_update': a newly published paper belongs in one of your studies. */
+  kind: 'critique' | 'study_update' | 'high_impact' | 'retraction' | 'cluster_shift';
   title: string;
   detail: string;
   paper_id: string | null;
-  gap_id: string | null;
+  study_id: string | null;
 }
 
 export interface DeltaReport {
@@ -150,7 +155,7 @@ export interface Workspace extends WorkspaceSummary {
     pdfs_parsed: number;
     matrix_rows: number;
     audited_edges: number;
-    gaps: number;
+    studies: number;
   };
   /** Result of the most recent build/update. Null before the first run. */
   delta: DeltaReport | null;
@@ -238,7 +243,10 @@ export interface MatrixRow {
   year: number | null;
   cluster: number | null;
   /** 'fulltext' when extracted from the parsed PDF, 'abstract' when only the abstract was available. */
-  source: 'fulltext' | 'abstract';
+  /** 'manual': the row was created by hand, with no extraction behind it. */
+  source: 'fulltext' | 'abstract' | 'manual';
+  /** True once you have edited any cell; re-extraction never overwrites edited rows. */
+  edited: boolean;
   problem: string;
   method: string;
   key_contribution: string;
@@ -327,59 +335,7 @@ export interface PriorWork {
   overlap: string;
 }
 
-export interface NoveltyCheck {
-  verdict: 'open' | 'partially_addressed' | 'likely_addressed' | 'unchecked';
-  rationale: string;
-  prior_work: PriorWork[];
-  checked_at: string | null;
-}
-
-export interface ResearchGap {
-  id: string;
-  title: string;
-  description: string;
-  gap_type: 'unexplored' | 'contradiction' | 'methodological' | 'evaluation' | 'scaling' | 'transfer';
-  evidence: { paper_id: string; title: string; note: string }[];
-  why_now: string;
-  proposed_approach: string;
-  first_experiment: string;
-  /** 1..5 */
-  novelty: number;
-  feasibility: number;
-  impact: number;
-  novelty_check: NoveltyCheck;
-  /** 'ruled_out': proposed by the frontier scan, then refuted by a paper that already does it. */
-  status: 'new' | 'saved' | 'dismissed' | 'ruled_out';
-  created_at: string;
-  /** The falsifiable statement of absence the gap rests on (after any narrowing). */
-  claim?: string;
-  /** The claim as first proposed, when verification narrowed it. */
-  original_claim?: string;
-  subproblem?: { id: string; name: string; stage: MaturityStage } | null;
-  verification?: GapVerification | null;
-  rank_score?: number;
-}
-
 export type MaturityStage = 'emerging' | 'growing' | 'maturing' | 'saturated';
-
-export interface VerificationRound {
-  /** Prior-work queries run in this round. */
-  queries: string[];
-  /** Papers the judge read in this round. */
-  screened: number;
-  verdict: 'solved' | 'partially_solved' | 'open';
-  note: string;
-}
-
-/** The record of the attempt to refute a gap before it was shown. */
-export interface GapVerification {
-  /** verified: nothing refuted it. refined: partly solved, so narrowed and re-checked. ruled_out: already done. */
-  status: 'verified' | 'refined' | 'ruled_out' | 'unverified';
-  searches: number;
-  screened: number;
-  rounds: VerificationRound[];
-  solved_by: PriorWork | null;
-}
 
 export interface SubproblemPoint {
   point: string;
@@ -418,6 +374,101 @@ export interface Subproblem {
 export interface FrontierData {
   subproblems: Subproblem[];
   updated_at: string | null;
+}
+
+// ───────────────────────────── Studies ─────────────────────────────
+//
+// A study is a workspace for mastering one gap: an adaptive reading plan, a matrix of those
+// papers, notes per paper plus a synthesis, a tutor chat grounded in the papers, and exports.
+
+/** foundations: what the niche builds on · core: the main methods and the state of the art ·
+ *  frontier: what the last ~18 months changed · evaluation: benchmarks, surveys, critiques ·
+ *  context: adjacent work worth a skim. */
+export type ReadingStage = 'foundations' | 'core' | 'frontier' | 'evaluation' | 'context';
+export type ReadingDepth = 'deep' | 'read' | 'skim';
+export type ReadingStatus = 'todo' | 'reading' | 'done';
+
+export interface StudyPaper {
+  paper_id: string;
+  title: string;
+  authors_short: string;
+  year: number | null;
+  venue: string;
+  citation_count: number;
+  url: string;
+  /** Order in the plan (reading order within a stage). */
+  position: number;
+  stage: ReadingStage;
+  depth: ReadingDepth;
+  /** Why this paper is on the plan. */
+  why: string;
+  /** What to pay attention to while reading it. */
+  look_for: string;
+  status: ReadingStatus;
+  /** Markdown notes on this paper: yours, plus anything you saved from the tutor or had drafted. */
+  note: string;
+  pdf_status: PdfStatus;
+  has_matrix: boolean;
+  /** 'plan': chosen by the planner. 'user': added by hand. */
+  added_by: 'plan' | 'user';
+}
+
+export interface StudySummary {
+  id: string;
+  title: string;
+  /** The gap this study is about, as one statement. */
+  gap: string;
+  subproblem_name: string;
+  paper_count: number;
+  done_count: number;
+  /** False until the reading plan has been generated. */
+  planned: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Study extends StudySummary {
+  /** The sub-problem's measured state when the study was created; null for a free-text study. */
+  subproblem: Subproblem | null;
+  papers: StudyPaper[];
+  /** The planner's account of why the plan has this size and what it covers. */
+  plan_rationale: string;
+  /** What was deliberately left out, and why. */
+  not_covered: string;
+  /** Search queries the planner ran. */
+  queries: string[];
+  /** How many candidate papers were screened to produce the plan. */
+  candidates_considered: number;
+  /** Your synthesis notes for the whole study (Markdown). */
+  overview_note: string;
+}
+
+/** A Markdown document ready to paste into another assistant. */
+export interface ContextPack {
+  markdown: string;
+  approx_tokens: number;
+  papers: number;
+}
+
+// ───────────────────────────── Pairing (iPad and other devices) ─────────────────────────────
+
+export interface PairedDevice {
+  id: string;
+  name: string;
+  created_at: string;
+  last_seen: string | null;
+}
+
+/** Only readable from the computer running ResearchOS. */
+export interface PairingInfo {
+  /** One-time code, e.g. "K7M4-PQ2X". Used once, then replaced. */
+  code: string;
+  expires_at: string;
+  /** Addresses a device on the same network can open, best first. Empty until LAN access is active. */
+  urls: string[];
+  /** SVG markup of a QR code that opens the first address with the code filled in; '' when there is no address. */
+  qr_svg: string;
+  devices: PairedDevice[];
 }
 
 export interface CritiqueWeakness {
@@ -493,7 +544,10 @@ export type ServerEvent =
   | { type: 'job_done'; job: JobInfo; delta: DeltaReport | null }
   | { type: 'graph_updated' }
   | { type: 'matrix_updated' }
+  /** The frontier (sub-problems) changed. */
   | { type: 'gaps_updated' }
+  /** A study's plan, papers or notes changed. */
+  | { type: 'study_updated'; id: string }
   | { type: 'critique_done'; id: string }
   | { type: 'cost'; total_usd: number };
 
@@ -514,6 +568,8 @@ export interface JobOptions {
   skip_extract?: boolean;
   /** build/update: skip the stance audit. */
   skip_audit?: boolean;
+  /** study_plan / study_notes: the study to work on. */
+  study_id?: string;
 }
 
 // ───────────────────────────── Connection ─────────────────────────────
@@ -613,11 +669,17 @@ const del = <T>(path: string) => request<T>('DELETE', path);
 export const api = {
   // System
   health: (signal?: AbortSignal) => get<Health>('/health', signal),
-  /** Exchange the PIN shown in the desktop app's Settings for a session token. */
-  login: async (pin: string): Promise<void> => {
-    const { token } = await post<{ token: string }>('/auth/pin', { pin });
+  /** Exchange the one-time code shown on the computer (Settings → iPad access) for this device's own token. */
+  pair: async (code: string, deviceName: string): Promise<void> => {
+    const { token } = await post<{ token: string }>('/auth/pair', { code, device_name: deviceName });
     setToken(token);
   },
+  /** Pairing code, QR and paired devices. Loopback only: a paired device cannot read or change this. */
+  getPairing: () => get<PairingInfo>('/pairing'),
+  /** Replace the current one-time code. */
+  refreshPairingCode: () => post<PairingInfo>('/pairing/refresh'),
+  /** Sign a device out for good. */
+  revokeDevice: (deviceId: string) => del<PairingInfo>(`/pairing/devices/${deviceId}`),
   /** Re-binds the server (applies the LAN toggle). The connection drops for a second or two. */
   restart: () => post<{ ok: boolean }>('/system/restart'),
 
@@ -669,17 +731,61 @@ export const api = {
   getMatrix: (id: string) => get<MatrixData>(`/workspaces/${id}/matrix`),
   setCustomColumns: (id: string, columns: CustomColumn[]) =>
     put<MatrixData>(`/workspaces/${id}/matrix/columns`, { columns }),
+  /**
+   * Edit a row by hand (creates it if the paper has none). Text fields take strings, the list
+   * fields (datasets, metrics, baselines) take string arrays, `custom` merges by column key.
+   */
+  updateMatrixRow: (
+    id: string,
+    paperId: string,
+    body: Partial<Pick<MatrixRow, 'problem' | 'method' | 'key_contribution' | 'datasets' | 'metrics' | 'baselines' | 'results' | 'limitations' | 'future_work' | 'code_url'>> & { custom?: Record<string, string> },
+  ) => patch<MatrixRow>(`/workspaces/${id}/matrix/${paperId}`, body),
 
   // Chat
-  getChat: (id: string) => get<ChatMessage[]>(`/workspaces/${id}/chat`),
-  clearChat: (id: string) => del<void>(`/workspaces/${id}/chat`),
+  /** Each study has its own conversation; omit studyId for the workspace-wide one. */
+  getChat: (id: string, studyId?: string) => get<ChatMessage[]>(`/workspaces/${id}/chat${studyId ? `?study_id=${studyId}` : ''}`),
+  clearChat: (id: string, studyId?: string) => del<void>(`/workspaces/${id}/chat${studyId ? `?study_id=${studyId}` : ''}`),
 
-  // Ideas
-  getGaps: (id: string) => get<ResearchGap[]>(`/workspaces/${id}/gaps`),
-  /** Sub-problems of the field with maturity estimates, from the last frontier scan. */
+  // Frontier
+  /** Sub-problems of the field with maturity estimates and open aspects, from the last frontier scan. */
   getFrontier: (id: string) => get<FrontierData>(`/workspaces/${id}/frontier`),
-  updateGap: (id: string, gapId: string, status: 'new' | 'saved' | 'dismissed') =>
-    patch<ResearchGap>(`/workspaces/${id}/gaps/${gapId}`, { status }),
+
+  // Studies
+  listStudies: (id: string) => get<StudySummary[]>(`/workspaces/${id}/studies`),
+  /**
+   * Start a study. From the frontier: pass the sub-problem and, to focus on one open aspect, its
+   * text as `focus`. Free-form: pass only `focus`. Then start a 'study_plan' job for it.
+   */
+  createStudy: (id: string, body: { subproblem_id?: string; focus?: string; title?: string }) =>
+    post<Study>(`/workspaces/${id}/studies`, body),
+  getStudy: (id: string, studyId: string) => get<Study>(`/workspaces/${id}/studies/${studyId}`),
+  updateStudy: (id: string, studyId: string, body: { title?: string; overview_note?: string }) =>
+    patch<Study>(`/workspaces/${id}/studies/${studyId}`, body),
+  deleteStudy: (id: string, studyId: string) => del<void>(`/workspaces/${id}/studies/${studyId}`),
+  updateStudyPaper: (
+    id: string,
+    studyId: string,
+    paperId: string,
+    body: { status?: ReadingStatus; note?: string; stage?: ReadingStage; depth?: ReadingDepth },
+  ) => patch<StudyPaper>(`/workspaces/${id}/studies/${studyId}/papers/${paperId}`, body),
+  /** Add a paper to the plan by DOI, arXiv ID/URL, exact title, or the ID of a paper already in the workspace. */
+  addStudyPaper: (id: string, studyId: string, identifier: string) =>
+    post<Study>(`/workspaces/${id}/studies/${studyId}/papers`, { identifier }),
+  removeStudyPaper: (id: string, studyId: string, paperId: string) =>
+    del<Study>(`/workspaces/${id}/studies/${studyId}/papers/${paperId}`),
+  /**
+   * Everything known about the gap as one Markdown brief for another assistant: the gap, the
+   * sub-problem's state, the reading list, per-paper facts and your notes.
+   * 'compact' keeps it short (titles, roles, key facts); 'full' includes abstracts and all notes.
+   */
+  getStudyContext: (id: string, studyId: string, detail: 'compact' | 'full' = 'full') =>
+    get<ContextPack>(`/workspaces/${id}/studies/${studyId}/context?detail=${detail}`),
+  /** File download: 'notebook' (the organised study notes as Markdown) or 'bibtex'. */
+  studyExportUrl: (id: string, studyId: string, format: 'notebook' | 'bibtex'): string => {
+    const token = getToken();
+    const q = token ? `?token=${encodeURIComponent(token)}` : '';
+    return `${getServerUrl()}/api/workspaces/${id}/studies/${studyId}/export/${format}${q}`;
+  },
   getCritiques: (id: string) => get<IdeaCritique[]>(`/workspaces/${id}/critiques`),
   deleteCritique: (id: string, critiqueId: string) => del<void>(`/workspaces/${id}/critiques/${critiqueId}`),
 
@@ -705,11 +811,13 @@ export async function* streamChat(
   message: string,
   scope: ChatScope,
   signal?: AbortSignal,
+  /** Chat inside a study: grounded in its papers, with a tutor's manner, kept in the study's own thread. */
+  studyId?: string,
 ): AsyncGenerator<ChatStreamEvent> {
   const res = await fetch(`${getServerUrl()}/api/workspaces/${workspaceId}/chat`, {
     method: 'POST',
     headers: headers(true),
-    body: JSON.stringify({ message, scope }),
+    body: JSON.stringify({ message, scope, study_id: studyId ?? null }),
     signal,
   });
   if (!res.ok) throw await parseError(res);

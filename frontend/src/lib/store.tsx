@@ -38,13 +38,16 @@ export interface Toast {
 export type Connection =
   | { state: 'checking' }
   | { state: 'ready' }
-  /** `auth`: the server wants a PIN. `unreachable`: no server answered at the configured URL. */
+  /** `auth`: this device has to be paired. `unreachable`: no server answered at the configured URL. */
   | { state: 'connect'; reason: 'auth' | 'unreachable' };
 
 interface Versions {
   matrix: number;
-  gaps: number;
+  /** The frontier (sub-problems and their open aspects) changed. */
+  frontier: number;
   critiques: number;
+  /** Any study's plan, papers or notes changed. */
+  studies: number;
 }
 
 interface AppContextValue {
@@ -80,15 +83,18 @@ interface AppContextValue {
   socketConnected: boolean;
   costUsd: number;
   versions: Versions;
-  /** Id of the critique that just finished, so the Ideas tab can open it. */
+  /** Id of the critique that just finished, so the Frontier tab can open it. */
   lastCritiqueId: string | null;
+  /** Bumped per study by `study_updated`, so an open study refetches only when it is the one that changed. */
+  studyVersions: Record<string, number>;
 
   tab: TabId;
   setTab: (tab: TabId) => void;
   selectedPaperId: string | null;
   openPaper: (id: string | null) => void;
-  focusGapId: string | null;
-  openGap: (id: string | null) => void;
+  /** The study shown in the Frontier tab; null shows the section list. */
+  openStudyId: string | null;
+  openStudy: (id: string | null) => void;
 
   settingsOpen: boolean;
   setSettingsOpen: (open: boolean) => void;
@@ -139,6 +145,8 @@ const JOB_LABEL: Record<JobKind, string> = {
   audit: 'Citation audit finished',
   gaps: 'Frontier scan finished',
   critique: 'Stress test finished',
+  study_plan: 'Reading plan ready',
+  study_notes: 'Notes drafted',
 };
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -204,7 +212,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (err instanceof ApiError && err.status === 401) {
         setToken('');
         setConn({ state: 'connect', reason: 'auth' });
-        return 'Your session expired. Enter the PIN again.';
+        return 'This device is no longer paired. Pair it again with a code from the computer.';
       }
       if (err instanceof ApiError && err.status === 0 && (isDetachedClient() || getServerUrl())) {
         setConn({ state: 'connect', reason: 'unreachable' });
@@ -241,7 +249,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [logs, setLogs] = useState<LogEvent[]>([]);
   const [socketConnected, setSocketConnected] = useState(false);
   const [costUsd, setCostUsd] = useState(0);
-  const [versions, setVersions] = useState<Versions>({ matrix: 0, gaps: 0, critiques: 0 });
+  const [versions, setVersions] = useState<Versions>({ matrix: 0, frontier: 0, critiques: 0, studies: 0 });
+  const [studyVersions, setStudyVersions] = useState<Record<string, number>>({});
   const [lastCritiqueId, setLastCritiqueId] = useState<string | null>(null);
 
   const [tab, setTabState] = useState<TabId>(() => {
@@ -253,7 +262,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     writeLS(LS_TAB, next);
   }, []);
   const [selectedPaperId, setSelectedPaperId] = useState<string | null>(null);
-  const [focusGapId, setFocusGapId] = useState<string | null>(null);
+  const [openStudyId, setOpenStudyId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
 
@@ -369,9 +378,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (done.status === 'done') toast('success', JOB_LABEL[done.kind]);
           else if (done.status === 'cancelled') toast('info', 'Job cancelled.');
           else toast('error', done.error ? `Job failed: ${done.error}` : 'The job failed. See the log for details.');
-          if (done.kind === 'gaps') setVersions((v) => ({ ...v, gaps: v.gaps + 1 }));
+          if (done.kind === 'gaps') setVersions((v) => ({ ...v, frontier: v.frontier + 1 }));
           if (done.kind === 'critique') setVersions((v) => ({ ...v, critiques: v.critiques + 1 }));
-          if (done.kind === 'build' || done.kind === 'update' || done.kind === 'extract') {
+          if (done.kind === 'study_plan' || done.kind === 'study_notes') setVersions((v) => ({ ...v, studies: v.studies + 1 }));
+          if (done.kind === 'build' || done.kind === 'update' || done.kind === 'extract' || done.kind === 'study_plan') {
             setVersions((v) => ({ ...v, matrix: v.matrix + 1 }));
           }
           void reloadWorkspace();
@@ -386,7 +396,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setVersions((v) => ({ ...v, matrix: v.matrix + 1 }));
           break;
         case 'gaps_updated':
-          setVersions((v) => ({ ...v, gaps: v.gaps + 1 }));
+          setVersions((v) => ({ ...v, frontier: v.frontier + 1 }));
+          break;
+        case 'study_updated':
+          setVersions((v) => ({ ...v, studies: v.studies + 1 }));
+          setStudyVersions((m) => ({ ...m, [event.id]: (m[event.id] ?? 0) + 1 }));
           break;
         case 'critique_done':
           setLastCritiqueId(event.id);
@@ -412,7 +426,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setLogs([]);
     setCostUsd(0);
     setSelectedPaperId(null);
-    setFocusGapId(null);
+    setOpenStudyId(null);
+    setStudyVersions({});
     setLastCritiqueId(null);
     setSocketConnected(false);
     if (conn.state !== 'ready' || !currentId) return;
@@ -472,9 +487,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [reportError, toast]);
 
   const openPaper = useCallback((id: string | null) => setSelectedPaperId(id), []);
-  const openGap = useCallback(
+  const openStudy = useCallback(
     (id: string | null) => {
-      setFocusGapId(id);
+      setOpenStudyId(id);
       if (id) setTab('ideas');
     },
     [setTab],
@@ -509,12 +524,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       costUsd,
       versions,
       lastCritiqueId,
+      studyVersions,
       tab,
       setTab,
       selectedPaperId,
       openPaper,
-      focusGapId,
-      openGap,
+      openStudyId,
+      openStudy,
       settingsOpen,
       setSettingsOpen,
       logOpen,
@@ -551,12 +567,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       costUsd,
       versions,
       lastCritiqueId,
+      studyVersions,
       tab,
       setTab,
       selectedPaperId,
       openPaper,
-      focusGapId,
-      openGap,
+      openStudyId,
+      openStudy,
       settingsOpen,
       logOpen,
       toasts,

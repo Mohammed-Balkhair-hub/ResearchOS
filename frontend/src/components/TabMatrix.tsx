@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   flexRender,
   getCoreRowModel,
@@ -19,6 +19,8 @@ import {
   FileText,
   Maximize2,
   Minimize2,
+  Pencil,
+  PencilLine,
   Plus,
   Search,
   Sparkles,
@@ -56,7 +58,24 @@ const FIELDS: { key: FieldKey; label: string; width: number }[] = [
   { key: 'code_url', label: 'Code', width: 150 },
 ];
 
+const LIST_FIELDS: FieldKey[] = ['datasets', 'metrics', 'baselines'];
+
 const LS_VISIBILITY = 'ros.matrix.columns';
+
+type RowPatch = Parameters<typeof api.updateMatrixRow>[2];
+
+/** Restricts the matrix to one set of papers (a study), and lets rows be started for those without one. */
+export interface MatrixScope {
+  /** Used in headings and export file names, e.g. the study's title. */
+  label: string;
+  papers: { paper_id: string; title: string }[];
+}
+
+const SOURCE_BADGE: Record<MatrixRow['source'], { label: string; cls: string; hint: string }> = {
+  fulltext: { label: 'Full text', cls: 'bg-teal/15 text-ink', hint: 'Extracted from the parsed PDF' },
+  abstract: { label: 'Abstract only', cls: 'bg-gold/20 text-ink', hint: 'Only the abstract was available: treat details as incomplete' },
+  manual: { label: 'Manual', cls: 'bg-surface-alt text-ink-2', hint: 'This row was written by hand; nothing was extracted' },
+};
 
 function fieldText(row: MatrixRow, key: FieldKey): string {
   const v = row[key];
@@ -72,7 +91,7 @@ function loadVisibility(): VisibilityState {
   }
 }
 
-export default function TabMatrix() {
+export default function TabMatrix({ scope }: { scope?: MatrixScope } = {}) {
   const { currentId, workspace, versions, openPaper, selectedPaperId, job, startJob, theme, reportError } = useApp();
   const [data, setData] = useState<MatrixData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -120,11 +139,60 @@ export default function TabMatrix() {
 
   const clusterById = useMemo(() => new Map((data?.clusters ?? []).map((c) => [c.id, c])), [data]);
 
-  const rows = useMemo(() => {
+  const scopeIds = useMemo(() => (scope ? new Set(scope.papers.map((p) => p.paper_id)) : null), [scope]);
+  const scopedRows = useMemo(() => {
     const all = data?.rows ?? [];
-    if (clusterFilter.length === 0) return all;
-    return all.filter((r) => r.cluster !== null && clusterFilter.includes(r.cluster));
-  }, [data, clusterFilter]);
+    return scopeIds ? all.filter((r) => scopeIds.has(r.paper_id)) : all;
+  }, [data, scopeIds]);
+  const rows = useMemo(() => {
+    if (clusterFilter.length === 0 || scope) return scopedRows;
+    return scopedRows.filter((r) => r.cluster !== null && clusterFilter.includes(r.cluster));
+  }, [scopedRows, clusterFilter, scope]);
+  /** Papers of the scope that have no row yet. */
+  const unrowed = useMemo(() => {
+    if (!scope || !data) return [];
+    const have = new Set(data.rows.map((r) => r.paper_id));
+    return scope.papers.filter((p) => !have.has(p.paper_id));
+  }, [scope, data]);
+
+  const saveRow = useCallback(
+    async (paperId: string, patch: RowPatch) => {
+      if (!currentId) return;
+      let before: MatrixData | null = null;
+      setData((d) => {
+        before = d;
+        if (!d) return d;
+        const { custom, ...fields } = patch;
+        return {
+          ...d,
+          rows: d.rows.map((r) => (r.paper_id === paperId ? { ...r, ...fields, custom: { ...r.custom, ...(custom ?? {}) }, edited: true } : r)),
+        };
+      });
+      try {
+        const row = await api.updateMatrixRow(currentId, paperId, patch);
+        setData((d) => (d ? { ...d, rows: d.rows.map((r) => (r.paper_id === paperId ? row : r)) } : d));
+      } catch (err) {
+        setData(before);
+        reportError(err, 'The edit was not saved');
+        throw err;
+      }
+    },
+    [currentId, reportError],
+  );
+
+  const [adding, setAdding] = useState<string | null>(null);
+  const addRow = async (paperId: string) => {
+    if (!currentId) return;
+    setAdding(paperId);
+    try {
+      const row = await api.updateMatrixRow(currentId, paperId, {});
+      setData((d) => (d ? { ...d, rows: [...d.rows.filter((r) => r.paper_id !== paperId), row], missing: Math.max(0, d.missing - 1) } : d));
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setAdding(null);
+    }
+  };
 
   const columns = useMemo<ColumnDef<MatrixRow>[]>(() => {
     const cellClass = expanded ? '' : 'line-clamp-3';
@@ -143,17 +211,16 @@ export default function TabMatrix() {
               <div className={`text-[13px] font-semibold leading-snug text-link ${expanded ? '' : 'line-clamp-3'}`}>{r.title}</div>
               <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-2">
                 <span>{[r.authors_short, r.year].filter(Boolean).join(' · ')}</span>
-                <span
-                  className={`badge ${r.source === 'fulltext' ? 'bg-teal/15 text-ink' : 'bg-gold/20 text-ink'}`}
-                  title={
-                    r.source === 'fulltext'
-                      ? 'Extracted from the parsed PDF'
-                      : 'Only the abstract was available: treat details as incomplete'
-                  }
-                >
+                <span className={`badge ${(SOURCE_BADGE[r.source] ?? SOURCE_BADGE.abstract).cls}`} title={(SOURCE_BADGE[r.source] ?? SOURCE_BADGE.abstract).hint}>
                   <FileText size={11} aria-hidden="true" />
-                  {r.source === 'fulltext' ? 'Full text' : 'Abstract only'}
+                  {(SOURCE_BADGE[r.source] ?? SOURCE_BADGE.abstract).label}
                 </span>
+                {r.edited && (
+                  <span className="badge bg-accent/15 text-ink" title="You edited this row. Re-extraction will not overwrite it.">
+                    <PencilLine size={11} aria-hidden="true" />
+                    Edited
+                  </span>
+                )}
               </div>
             </div>
           );
@@ -191,8 +258,11 @@ export default function TabMatrix() {
         size: f.width,
         cell: ({ row }) => {
           const r = row.original;
+          const isList = LIST_FIELDS.includes(f.key);
+          const value = r[f.key];
+          let display: ReactNode;
           if (f.key === 'code_url') {
-            return r.code_url ? (
+            display = r.code_url ? (
               <a
                 href={r.code_url}
                 target="_blank"
@@ -205,23 +275,43 @@ export default function TabMatrix() {
             ) : (
               <span className="text-ink-3">—</span>
             );
-          }
-          const value = r[f.key];
-          if (Array.isArray(value)) {
-            if (value.length === 0) return <span className="text-ink-3">—</span>;
+          } else if (Array.isArray(value)) {
             const shown = expanded ? value : value.slice(0, 5);
-            return (
-              <span className="flex flex-wrap gap-1">
-                {shown.map((v) => (
-                  <span key={v} className="badge bg-surface-alt font-medium text-ink-2">
-                    {v}
-                  </span>
-                ))}
-                {value.length > shown.length && <span className="badge text-ink-3">+{value.length - shown.length}</span>}
-              </span>
-            );
+            display =
+              value.length === 0 ? (
+                <span className="text-ink-3">—</span>
+              ) : (
+                <span className="flex flex-wrap gap-1">
+                  {shown.map((v) => (
+                    <span key={v} className="badge bg-surface-alt font-medium text-ink-2">
+                      {v}
+                    </span>
+                  ))}
+                  {value.length > shown.length && <span className="badge text-ink-3">+{value.length - shown.length}</span>}
+                </span>
+              );
+          } else {
+            display = value ? <span className={cellClass}>{value}</span> : <span className="text-ink-3">—</span>;
           }
-          return value ? <span className={cellClass}>{value}</span> : <span className="text-ink-3">—</span>;
+          return (
+            <EditableCell
+              label={`${f.label} of ${r.title}`}
+              value={fieldText(r, f.key)}
+              display={display}
+              hint={isList ? 'Separate items with commas.' : undefined}
+              singleLine={f.key === 'code_url'}
+              onSave={(text) =>
+                saveRow(r.paper_id, {
+                  [f.key]: isList
+                    ? text
+                        .split(',')
+                        .map((x) => x.trim())
+                        .filter(Boolean)
+                    : text.trim(),
+                } as RowPatch)
+              }
+            />
+          );
         },
       });
     }
@@ -234,12 +324,19 @@ export default function TabMatrix() {
         meta: { question: c.question },
         cell: ({ row }) => {
           const v = row.original.custom?.[c.key];
-          return v ? <span className={cellClass}>{v}</span> : <span className="text-ink-3">Not extracted</span>;
+          return (
+            <EditableCell
+              label={`${c.label} of ${row.original.title}`}
+              value={v ?? ''}
+              display={v ? <span className={cellClass}>{v}</span> : <span className="text-ink-3">Not answered</span>}
+              onSave={(text) => saveRow(row.original.paper_id, { custom: { [c.key]: text.trim() } })}
+            />
+          );
         },
       });
     }
     return base;
-  }, [data, clusterById, expanded, theme]);
+  }, [data, clusterById, expanded, theme, saveRow]);
 
   const table = useReactTable({
     data: rows,
@@ -268,7 +365,7 @@ export default function TabMatrix() {
     );
     return { headers, lines };
   };
-  const baseName = `${slugify(workspace?.name ?? 'researchos')}-matrix`;
+  const baseName = `${slugify(scope?.label ?? workspace?.name ?? 'researchos')}-matrix`;
   const exportCsv = async () => {
     setExportOpen(false);
     const { headers, lines } = exportRows();
@@ -280,7 +377,7 @@ export default function TabMatrix() {
     setExportOpen(false);
     const { headers, lines } = exportRows();
     const md = [
-      `# ${workspace?.name ?? 'ResearchOS'}: comparison matrix`,
+      `# ${scope?.label ?? workspace?.name ?? 'ResearchOS'}: comparison matrix`,
       '',
       `| ${headers.join(' | ')} |`,
       `| ${headers.map(() => '---').join(' | ')} |`,
@@ -297,10 +394,40 @@ export default function TabMatrix() {
   if (error && !data) return <ErrorState title="Could not load the comparison matrix" message={error} onRetry={() => void load()} />;
   if (!data) return <LoadingState label="Loading comparison matrix…" />;
 
-  const extracting = job?.kind === 'extract' || job?.kind === 'build' || job?.kind === 'update';
+  const extracting = job?.kind === 'extract' || job?.kind === 'build' || job?.kind === 'update' || job?.kind === 'study_plan';
   const noPapers = (workspace?.paper_count ?? 0) === 0;
+  const missingCount = scope ? unrowed.length : data.missing;
+  const extractMissing = () => void (scope ? startJob('extract', { paper_ids: unrowed.map((p) => p.paper_id) }) : startJob('extract'));
+  const unrowedStrip = scope && unrowed.length > 0 && (
+    <details className="shrink-0 border-b border-line bg-surface-alt/60 px-3 py-2 text-[13px]">
+      <summary className="tap-row cursor-pointer font-medium text-ink">
+        {unrowed.length} paper{unrowed.length === 1 ? '' : 's'} in this study {unrowed.length === 1 ? 'has' : 'have'} no row yet
+      </summary>
+      <ul className="mt-1.5 space-y-1">
+        {unrowed.map((p) => (
+          <li key={p.paper_id} className="flex items-center gap-2">
+            <button type="button" className="min-w-0 flex-1 truncate text-left text-link hover:underline" onClick={() => openPaper(p.paper_id)}>
+              {p.title}
+            </button>
+            <button type="button" className="btn btn-ghost shrink-0" disabled={adding !== null} onClick={() => void addRow(p.paper_id)}>
+              {adding === p.paper_id ? <Spinner size={14} /> : <Plus size={14} aria-hidden="true" />}
+              Add row
+            </button>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
 
-  if (data.rows.length === 0) {
+  if (scope && scope.papers.length === 0) {
+    return (
+      <EmptyState icon={<TableProperties size={24} aria-hidden="true" />} title="No papers in this study yet">
+        Build the reading plan first. Its papers are then read into this matrix so you can compare them side by side.
+      </EmptyState>
+    );
+  }
+
+  if (scopedRows.length === 0) {
     return (
       <>
         <EmptyState
@@ -309,9 +436,9 @@ export default function TabMatrix() {
           action={
             !noPapers && (
               <>
-                <button type="button" className="btn btn-accent" disabled={job !== null} onClick={() => void startJob('extract')}>
+                <button type="button" className="btn btn-accent" disabled={job !== null || missingCount === 0} onClick={extractMissing}>
                   {extracting ? <Spinner size={15} /> : <Sparkles size={16} aria-hidden="true" />}
-                  {extracting ? 'Working…' : `Extract ${data.missing} paper${data.missing === 1 ? '' : 's'}`}
+                  {extracting ? 'Working…' : `Extract ${missingCount} paper${missingCount === 1 ? '' : 's'}`}
                 </button>
                 <button type="button" className="btn btn-outline" onClick={() => setManagerOpen(true)}>
                   <Plus size={16} aria-hidden="true" />
@@ -323,8 +450,9 @@ export default function TabMatrix() {
         >
           {noPapers
             ? 'Build the literature map first. The matrix is then filled from each paper’s full text.'
-            : 'Each paper is read and summarised into the same structured fields (problem, method, datasets, results, limitations) so you can compare them side by side. This needs an LLM API key.'}
+            : 'Each paper is read and summarised into the same structured fields (problem, method, datasets, results, limitations) so you can compare them side by side. Extraction needs an LLM API key; you can also start rows by hand and fill them in yourself.'}
         </EmptyState>
+        {unrowedStrip}
         <CustomColumnsModal open={managerOpen} onClose={() => setManagerOpen(false)} columns={data.custom_columns} onSaved={setData} />
       </>
     );
@@ -349,13 +477,13 @@ export default function TabMatrix() {
           />
         </div>
         <span className="text-xs tabular-nums text-ink-3" aria-live="polite">
-          {visibleRows.length} of {data.rows.length} papers
+          {visibleRows.length} of {scopedRows.length} papers
         </span>
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
-          {data.missing > 0 && (
-            <button type="button" className="btn btn-accent" disabled={job !== null} onClick={() => void startJob('extract')}>
+          {missingCount > 0 && (
+            <button type="button" className="btn btn-accent" disabled={job !== null} onClick={extractMissing}>
               {extracting ? <Spinner size={15} /> : <Sparkles size={15} aria-hidden="true" />}
-              {extracting ? 'Extracting…' : `Extract missing (${data.missing})`}
+              {extracting ? 'Extracting…' : `Extract missing (${missingCount})`}
             </button>
           )}
           <button type="button" className="btn btn-outline" onClick={() => setManagerOpen(true)}>
@@ -399,8 +527,10 @@ export default function TabMatrix() {
         </div>
       </div>
 
+      {unrowedStrip}
+
       {/* Cluster filter chips */}
-      {data.clusters.length > 0 && (
+      {!scope && data.clusters.length > 0 && (
         <div className="scroll-x flex shrink-0 items-center gap-1.5 border-b border-line bg-surface px-3 py-2">
           <button type="button" className={`chip ${clusterFilter.length === 0 ? 'chip-on' : ''}`} aria-pressed={clusterFilter.length === 0} onClick={() => setClusterFilter([])}>
             All clusters
@@ -534,6 +664,103 @@ export default function TabMatrix() {
         columns={data.custom_columns}
         onSaved={setData}
       />
+    </div>
+  );
+}
+
+// ───────────────────────────── Editable cell ─────────────────────────────
+
+/**
+ * Shows a cell's value with a pencil that turns it into an editor. Clicks and keys inside the
+ * editor stay inside it, so the row underneath does not open the paper inspector while typing.
+ */
+function EditableCell({
+  label,
+  value,
+  display,
+  hint,
+  singleLine = false,
+  onSave,
+}: {
+  label: string;
+  value: string;
+  display: ReactNode;
+  hint?: string;
+  singleLine?: boolean;
+  onSave: (text: string) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    if (draft.trim() === value.trim()) {
+      setEditing(false);
+      return;
+    }
+    setBusy(true);
+    try {
+      await onSave(draft);
+      setEditing(false);
+    } catch {
+      /* the parent rolled back and reported it; keep the editor open so nothing typed is lost */
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!editing) {
+    return (
+      <div className="group/cell relative">
+        <div className="pr-5">{display}</div>
+        <button
+          type="button"
+          className="icon-btn icon-btn-sm absolute -right-2 -top-1.5 opacity-0 focus-visible:opacity-100 group-hover/cell:opacity-100 [@media(pointer:coarse)]:opacity-60"
+          aria-label={`Edit ${label}`}
+          title="Edit"
+          onClick={(e) => {
+            e.stopPropagation();
+            setDraft(value);
+            setEditing(true);
+          }}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          <Pencil size={13} aria-hidden="true" />
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') setEditing(false);
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || singleLine)) {
+          e.preventDefault();
+          void save();
+        }
+      }}
+    >
+      <textarea
+        autoFocus
+        rows={singleLine ? 1 : 4}
+        className={`field text-[13px] ${singleLine ? 'resize-none' : 'min-h-[96px] resize-y'}`}
+        aria-label={`Edit ${label}`}
+        value={draft}
+        disabled={busy}
+        onChange={(e) => setDraft(e.target.value)}
+      />
+      {hint && <p className="mt-1 text-[11px] text-ink-3">{hint}</p>}
+      <div className="mt-1.5 flex items-center gap-1.5">
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void save()}>
+          {busy && <Spinner size={14} />}
+          Save
+        </button>
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setEditing(false)}>
+          Cancel
+        </button>
+      </div>
     </div>
   );
 }

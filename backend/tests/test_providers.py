@@ -30,7 +30,7 @@ os.environ.setdefault("RESEARCHOS_DATA_DIR", tempfile.mkdtemp(prefix="researchos
 from core import config  # noqa: E402
 from core.db import Database  # noqa: E402
 from core.llm_client import LLMClient, LLMError  # noqa: E402
-from core.schemas import LLMCritique, LLMGapList, LLMMatrix, LLMQueryPlan, LLMStanceBatch, LLMTriage  # noqa: E402
+from core.schemas import LLMCritique, LLMMatrix, LLMQueryPlan, LLMReadingPlan, LLMStanceBatch, LLMSubfieldAssessment, LLMSubproblems, LLMTriage  # noqa: E402
 
 PLAN = json.dumps({"queries": ["sparse autoencoders features", "dictionary learning interpretability"], "scope_note": "ok"})
 seen: list[dict] = []
@@ -158,7 +158,7 @@ async def collect(stream) -> str:
 def test_every_llm_schema_is_accepted_by_anthropic_structured_outputs():
     import anthropic
 
-    for schema in (LLMQueryPlan, LLMTriage, LLMStanceBatch, LLMMatrix, LLMGapList, LLMCritique):
+    for schema in (LLMQueryPlan, LLMTriage, LLMStanceBatch, LLMMatrix, LLMSubproblems, LLMSubfieldAssessment, LLMReadingPlan, LLMCritique):
         out = anthropic.transform_schema(schema)
         assert out["type"] == "object" and out.get("additionalProperties") is False
 

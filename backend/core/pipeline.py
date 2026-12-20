@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from . import discovery, frontier, graph_auditor, pdf_extractor, synthesis_agents
+from . import discovery, frontier, graph_auditor, pdf_extractor, study, synthesis_agents
 from .db import now_iso
 from .llm_client import LLMError
 from .runtime import RunContext
@@ -90,8 +90,8 @@ def _finish(ctx: RunContext, new_ids: list[str], new_edges: int, alerts: list[De
     cost = db.run_cost(ctx.run_id)
     papers = {p["id"]: p for p in db.workspace_papers(wid)}
     order = {"high": 0, "medium": 1, "info": 2}
-    kinds = {"retraction": 0, "gap_overlap": 1, "critique": 2, "high_impact": 3, "cluster_shift": 4}
-    caps = {"critique": 5, "high_impact": 3}
+    kinds = {"retraction": 0, "study_update": 1, "critique": 2, "high_impact": 3, "cluster_shift": 4}
+    caps = {"critique": 5, "high_impact": 3, "study_update": 6}
     kept: list[DeltaAlert] = []
     seen: dict[str, int] = {}
     for alert in sorted(alerts, key=lambda a: (order[a.severity], kinds[a.kind])):
@@ -260,9 +260,9 @@ async def run_update(ctx: RunContext, options: dict) -> DeltaReport:
                                      detail=f"The map now has a distinct theme: “{labels.get(cid, 'Unlabelled')}”."))
     if new_ids:
         try:
-            alerts += await synthesis_agents.gap_impact_alerts(ctx, new_ids)
+            alerts += await study.impact_alerts(ctx, new_ids)
         except LLMError as exc:
-            ctx.log(f"Gap-impact check skipped: {exc}", "warn")
+            ctx.log(f"Study-relevance check skipped: {exc}", "warn")
 
     report = _finish(ctx, new_ids, new_edges, alerts)
     ctx.log(f"Update finished. Run cost ${report.cost_usd:.3f} ({report.llm_calls} model calls, {report.cached_calls} from cache).", "success")
@@ -306,15 +306,33 @@ async def run_audit(ctx: RunContext, options: dict) -> None:
 
 
 async def run_gaps(ctx: RunContext, options: dict) -> None:
+    """The frontier scan: sub-problems, their maturity, and what is still open in each."""
     if not ctx.llm.ready():
-        raise PipelineError("Gap discovery needs an LLM API key. Add one in Settings.")
+        raise PipelineError("The frontier scan needs an LLM API key. Add one in Settings.")
     stats = await frontier.run(ctx)
-    kept = stats["verified"] + stats["refined"]
     ctx.log(
-        f"Frontier scan complete: {stats['subproblems']} sub-problems examined, {stats['frontier']} on the frontier; "
-        f"{stats['proposed']} gaps proposed → {kept} survived ({stats['refined']} after narrowing), {stats['ruled_out']} ruled out as already done.",
+        f"Frontier scan complete: {stats['subproblems']} sub-problems measured, {stats['frontier']} on the frontier, "
+        f"{stats['open_aspects']} open aspects identified. Pick one to study.",
         "success",
     )
+
+
+async def run_study_plan(ctx: RunContext, options: dict) -> None:
+    study_id = options.get("study_id") or ""
+    if not ctx.db.get_study(ctx.wid, study_id):
+        raise PipelineError("Study not found.")
+    count = await study.build_plan(ctx, study_id, fetch=not options.get("skip_extract"))
+    ctx.log(f"Reading plan ready: {count} papers.", "success")
+
+
+async def run_study_notes(ctx: RunContext, options: dict) -> None:
+    study_id = options.get("study_id") or ""
+    if not ctx.db.get_study(ctx.wid, study_id):
+        raise PipelineError("Study not found.")
+    if not ctx.llm.ready():
+        raise PipelineError("Drafting notes needs an LLM API key. Add one in Settings.")
+    count = await study.draft_notes(ctx, study_id, options.get("paper_ids"))
+    ctx.log(f"Drafted notes for {count} paper{'s' if count != 1 else ''}.", "success")
 
 
 async def run_critique(ctx: RunContext, options: dict) -> None:
@@ -334,4 +352,6 @@ HANDLERS = {
     "audit": run_audit,
     "gaps": run_gaps,
     "critique": run_critique,
+    "study_plan": run_study_plan,
+    "study_notes": run_study_notes,
 }

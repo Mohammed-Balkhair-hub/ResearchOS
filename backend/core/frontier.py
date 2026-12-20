@@ -1,8 +1,7 @@
-"""Frontier scan — research gaps that have earned the name.
+"""Frontier scan — where a field is still open, measured rather than guessed.
 
-Proposing gaps from a broad literature map produces ideas that sound open and turn out to be
-solved: the map only shows what its seed search happened to surface. This module goes deep
-before it proposes anything, and tries to kill every proposal before it is shown.
+A broad literature map only shows what its seed search happened to surface. This module goes
+deeper, one sub-problem at a time:
 
   1. Decompose    the map into concrete sub-problems (reasoning tier).
   2. Deep-dive    each sub-problem with its own targeted search, well beyond the map, and measure
@@ -10,11 +9,10 @@ before it proposes anything, and tries to kill every proposal before it is shown
   3. Assess       what is convincingly solved and what is still open in each (workhorse tier).
   4. Select       the frontier: sub-problems that are young, still accelerating and have open
                   aspects. Their key papers are merged into the map, so it grows where it matters.
-  5. Claim        gaps only inside frontier sub-problems, each as a falsifiable statement of
-                  absence together with the queries that would find a refuting paper (reasoning tier).
-  6. Verify       hunt for the refuting paper, two rounds, the second steered by what the first
-                  found. Solved → ruled out and kept on record with the solver. Partly solved →
-                  narrowed to what is actually left and checked again. Only survivors are gaps.
+
+The scan stops there on purpose. It does not write research ideas: its output is the set of open
+aspects, each of which the reader can turn into a study (see study.py) and master before deciding
+what to do about it.
 """
 
 from __future__ import annotations
@@ -25,18 +23,17 @@ import re
 from datetime import date, timedelta
 
 from . import config, graph_auditor, query_builder
-from .db import new_id, now_iso
+from .db import new_id
 from .discovery import SourceUnavailable
 from .llm_client import BudgetExceeded, LLMError
 from .runtime import RunContext
 from .schemas import (
-    LLMClaim, LLMClaims, LLMSubfieldAssessment, LLMSubproblems, LLMVerification, PaperRecord,
+    LLMSubfieldAssessment, LLMSubproblems, PaperRecord,
 )
-from .synthesis_agents import _digest, _listing, _live_search, _map_overview, _rank_by_similarity
+from .synthesis_agents import _digest, _listing, _map_overview
 
 MAX_SUBPROBLEMS = 8
 FRONTIER_SIZE = 4
-CLAIMS_PER_SUBPROBLEM = 2
 _SURVEY = re.compile(r"\b(survey|review|benchmark|tutorial|overview|taxonomy|state of the art)\b", re.I)
 
 # ───────────────────────────── Maturity ─────────────────────────────
@@ -248,140 +245,19 @@ async def assess(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]]
     sub["is_frontier"] = False
 
 
-# ───────────────────────────── 5. Claim ─────────────────────────────
-
-
-async def propose_claims(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]], avoid: list[str]) -> list[tuple[LLMClaim, list[tuple[str, PaperRecord]]]]:
-    listed = pool[:22]
-    matrix = ctx.db.matrix_rows(ctx.wid)
-    facts = []
-    for i, (pid, _) in enumerate(listed):
-        row = matrix.get(pid)
-        if row and (row.get("limitations") or row.get("future_work")):
-            facts.append(f"[{i + 1}] limitations: {row.get('limitations', '')[:260]} | future work: {row.get('future_work', '')[:200]}")
-    solved = "\n".join(f"- {p['point']}" for p in sub["solved"]) or "- (none identified)"
-    open_points = "\n".join(f"- {p['point']}" for p in sub["open"]) or "- (none identified)"
-    result = await ctx.llm.structured(
-        "reasoning", LLMClaims,
-        f"Sub-problem: {sub['name']} — {sub['definition']}\n"
-        f"Stage: {sub['stage']} (about {sub['total_papers'] or 'an unknown number of'} papers; output growing ×{sub.get('growth') or '?'} over two years).\n\n"
-        f"Already solved in this sub-problem:\n{solved}\n\nStill open according to its literature:\n{open_points}\n\n"
-        f"Its literature (numbered):\n{_listing(listed, 560)}\n\n"
-        + ("Limitations and future work extracted from full texts:\n" + "\n".join(facts) + "\n\n" if facts else "")
-        + (f"Do not repeat these earlier proposals: {'; '.join(avoid)}\n\n" if avoid else "")
-        + f"Propose the {CLAIMS_PER_SUBPROBLEM} research gaps in this sub-problem most worth months of work. For each:\n"
-        "- claim: a precise, falsifiable statement of absence ('No published method …', 'No evaluation of … under …'). "
-        "It must be narrow enough that one paper could refute it, and must not be something the listed papers already do.\n"
-        "- kill_queries: three keyword queries that would find such a refuting paper if it exists. Write them the way "
-        "that paper's own title would read, each in different vocabulary. You are trying to get your claim refuted now "
-        "rather than after months of work.\n"
-        "- evidence: listed papers showing the absence (they attempt nearby things, or state the limitation).\n"
-        "- proposed_approach, first_experiment (about two weeks), and honest 1-5 scores for novelty, feasibility, impact.\n"
-        "Prefer gaps the open aspects above point at. Do not propose generic gaps.",
-        system=(
-            "You are a principal investigator choosing what your lab works on next. You only back gaps you would bet "
-            "your own time on, and you assume a sharp reviewer will search for prior work the moment they read the claim."
-        ),
-        purpose="frontier_claims", ctx=ctx.billing, max_tokens=7000,
-    )
-    return [(claim, listed) for claim in result.claims[:CLAIMS_PER_SUBPROBLEM] if claim.claim.strip()]
-
-
-# ───────────────────────────── 6. Verify ─────────────────────────────
-
-_VERIFY_SYSTEM = (
-    "You are checking whether a claimed research gap is real. Your job is to refute the claim if the evidence allows. "
-    "Be literal about what each abstract says it does: a paper 'solves' the claim only if it does the specific thing "
-    "claimed to be missing, under the stated conditions; work on the same topic that does not do that is 'adjacent'. "
-    "Do not be charitable to the claim, and do not refute it with a paper that merely sounds related."
-)
-
-
-async def verify(ctx: RunContext, gap: dict, pool: list[tuple[str, PaperRecord]], kill_queries: list[str]) -> None:
-    """Try to refute `gap['claim']`. Mutates the gap: verification trail, final claim, status."""
-    in_map = {p["id"] for p in ctx.db.workspace_papers(ctx.wid, include_hidden=True)}
-    queries = [q.strip() for q in kill_queries if q.strip()][:3] or [gap["title"]]
-    screened: dict[str, PaperRecord] = {}
-    rounds: list[dict] = []
-    closest: dict[str, dict] = {}
-    searches = 0
-    solved_by = None
-    refined = False
-    for round_no in (1, 2):
-        found = dict(await _live_search(ctx, queries, openalex_queries=1))
-        searches += len(queries)
-        if round_no == 1:
-            # The sub-problem's own literature is where a solver is most likely to be hiding.
-            for pid, rec in _rank_by_similarity(gap["claim"], pool, 8):
-                found.setdefault(pid, rec)
-        fresh = [(pid, rec) for pid, rec in found.items() if pid not in screened]
-        listed = _rank_by_similarity(f"{gap['title']}. {gap['claim']}", fresh, 14)
-        for pid, rec in listed:
-            screened[pid] = rec
-        if not listed:
-            rounds.append({"queries": queries, "screened": 0, "verdict": "open", "note": "The search returned nothing new for these queries."})
-            break
-        result = await ctx.llm.structured(
-            "workhorse", LLMVerification,
-            f"Claimed research gap:\n<claim>{gap['claim']}</claim>\nContext: {gap['title']} — sub-problem “{(gap.get('subproblem') or {}).get('name', '')}”.\n\n"
-            f"Results of a prior-work search (numbered):\n{_listing(listed, 620)}\n\n"
-            "Decide:\n"
-            "- 'solved' if a result does what the claim says nobody has done (give its number in solver_n);\n"
-            "- 'partially_solved' if results cover part of it; then rewrite the claim in residual_claim so it covers only "
-            "what is still not done, keeping it precise and falsifiable;\n"
-            "- 'open' if nothing here does it.\n"
-            "List in findings only the results that solve or partially address the claim, with one line on exactly what "
-            "they do. If a refuting paper could plausibly exist under vocabulary this search did not use, give up to two "
-            "followup_queries; otherwise leave them empty.",
-            system=_VERIFY_SYSTEM, purpose="frontier_verify", ctx=ctx.billing, max_tokens=3000,
-        )
-        for f in result.findings:
-            if 1 <= f.n <= len(listed) and f.relation in ("solves", "partial"):
-                pid, rec = listed[f.n - 1]
-                closest[pid] = _as_prior(ctx, pid, rec, in_map, f.note.strip())
-        rounds.append({"queries": queries, "screened": len(listed), "verdict": result.verdict, "note": result.note.strip()})
-        if result.verdict == "solved":
-            n = result.solver_n if 1 <= result.solver_n <= len(listed) else next((f.n for f in result.findings if f.relation == "solves" and 1 <= f.n <= len(listed)), 0)
-            if n:
-                pid, rec = listed[n - 1]
-                solved_by = closest.get(pid) or _as_prior(ctx, pid, rec, in_map, result.note.strip())
-                break
-            # "Solved" without a paper to point at is not evidence; treat as unresolved and keep looking.
-            rounds[-1]["verdict"] = "open"
-        elif result.verdict == "partially_solved" and len(result.residual_claim.strip()) > 30:
-            gap["original_claim"] = gap.get("original_claim") or gap["claim"]
-            gap["claim"] = result.residual_claim.strip()
-            refined = True
-        queries = [q.strip() for q in result.followup_queries if q.strip()][:2]
-        if not queries:
-            break
-
-    status = "ruled_out" if solved_by else "refined" if refined else "verified"
-    prior = sorted(closest.values(), key=lambda p: p["overlap"] == "")[:6]
-    gap["verification"] = {"status": status, "searches": searches, "screened": len(screened), "rounds": rounds, "solved_by": solved_by}
-    gap["novelty_check"] = {
-        "verdict": "likely_addressed" if solved_by else "partially_addressed" if refined else "open",
-        "rationale": rounds[-1]["note"] if rounds else "", "prior_work": prior, "checked_at": now_iso(),
-    }
-    if solved_by:
-        gap["status"] = "ruled_out"
-    if refined:
-        gap["description"] = gap["claim"]
-
-
 # ───────────────────────────── Orchestration ─────────────────────────────
 
 
 async def run(ctx: RunContext) -> dict:
     db, wid = ctx.db, ctx.wid
-    stats = {"subproblems": 0, "frontier": 0, "proposed": 0, "verified": 0, "refined": 0, "ruled_out": 0}
+    stats = {"subproblems": 0, "frontier": 0, "open_aspects": 0}
 
     ctx.progress("Splitting the field into sub-problems", 0.04)
     subs = await decompose(ctx)
     stats["subproblems"] = len(subs)
     ctx.log(f"{len(subs)} sub-problems: " + " · ".join(s["name"] for s in subs))
 
-    ctx.progress("Deep-diving each sub-problem", 0.12)
+    ctx.progress("Deep-diving each sub-problem", 0.15)
     pools: dict[str, list[tuple[str, PaperRecord]]] = {}
 
     async def dive(sub: dict) -> None:
@@ -409,7 +285,7 @@ async def run(ctx: RunContext) -> dict:
         raise LLMError("No sub-problem showed open aspects to build on. Extract more matrix rows or widen the map, then scan again.")
 
     # Grow the map where it matters: the frontier's key papers join the citation graph.
-    ctx.progress("Extending the map into the frontier", 0.42)
+    ctx.progress("Extending the map into the frontier", 0.9)
     added = 0
     for s in frontier:
         for pid, _ in pools[s["id"]][:5]:
@@ -421,55 +297,5 @@ async def run(ctx: RunContext) -> dict:
         ctx.log(f"Added {added} frontier papers to the map ({links} new citation links).")
         ctx.emit({"type": "graph_updated"})
 
-    ctx.progress("Stating candidate gaps", 0.48)
-    avoid = [g["title"] for g in db.gaps(wid) if g["status"] in ("saved", "dismissed")]
-    proposals = await asyncio.gather(*(propose_claims(ctx, s, pools[s["id"]], avoid) for s in frontier), return_exceptions=True)
-    candidates: list[tuple[dict, list[tuple[str, PaperRecord]], list[str]]] = []
-    for sub, result in zip(frontier, proposals):
-        if isinstance(result, BudgetExceeded):
-            raise result
-        if isinstance(result, Exception):
-            ctx.log(f"No gaps proposed for “{sub['name']}”: {result}", "warn")
-            continue
-        for claim, listed in result:
-            evidence = [
-                {"paper_id": listed[e.n - 1][0], "title": listed[e.n - 1][1].title, "note": e.note}
-                for e in claim.evidence if 1 <= e.n <= len(listed)
-            ]
-            gap = {
-                "id": new_id("g"), "title": claim.title.strip(), "description": claim.claim.strip(), "claim": claim.claim.strip(),
-                "gap_type": claim.gap_type, "evidence": evidence, "why_now": claim.why_it_matters.strip(),
-                "proposed_approach": claim.proposed_approach.strip(), "first_experiment": claim.first_experiment.strip(),
-                "novelty": claim.novelty, "feasibility": claim.feasibility, "impact": claim.impact,
-                "subproblem": {"id": sub["id"], "name": sub["name"], "stage": sub["stage"]},
-                "verification": None, "novelty_check": {"verdict": "unchecked", "rationale": "", "prior_work": [], "checked_at": None},
-                "status": "new", "created_at": now_iso(),
-                "rank_score": round(0.5 * sub["frontier_score"] + 0.5 * (claim.novelty + claim.impact + claim.feasibility) / 15.0, 3),
-            }
-            candidates.append((gap, pools[sub["id"]], claim.kill_queries))
-    stats["proposed"] = len(candidates)
-    if not candidates:
-        raise LLMError("The model proposed no gaps in the frontier sub-problems. Try again or use a stronger reasoning model.")
-    db.clear_unsaved_gaps(wid)
-    ctx.log(f"{len(candidates)} candidate gaps stated. Now trying to refute each one against live prior-work searches…")
-
-    for i, (gap, pool, kill_queries) in enumerate(candidates):
-        ctx.progress(f"Trying to refute gap {i + 1} of {len(candidates)}", 0.52 + 0.46 * i / len(candidates))
-        try:
-            await verify(ctx, gap, pool, kill_queries)
-        except BudgetExceeded:
-            raise
-        except LLMError as exc:
-            ctx.log(f"Verification failed for “{gap['title'][:60]}”: {exc}", "warn")
-            gap["verification"] = {"status": "unverified", "searches": 0, "screened": 0, "rounds": [], "solved_by": None}
-        status = (gap["verification"] or {}).get("status", "unverified")
-        if status in stats:
-            stats[status] += 1
-        verdict = {
-            "verified": "survived", "refined": "narrowed to what is still open", "unverified": "could not be checked",
-            "ruled_out": f"ruled out — already done by “{((gap['verification'] or {}).get('solved_by') or {}).get('title', '')[:70]}”",
-        }[status]
-        ctx.log(f"Gap {i + 1}/{len(candidates)} “{gap['title'][:70]}”: {verdict}.", "warn" if status == "ruled_out" else "info")
-        db.save_gap(wid, gap)
-        ctx.emit({"type": "gaps_updated"})
+    stats["open_aspects"] = sum(len(s["open"]) for s in subs)
     return stats
