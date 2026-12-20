@@ -1,0 +1,354 @@
+"""Modules 4 & 5 — PDF ingestion and comparison-matrix extraction.
+
+Ingestion   async download (open-access URL → arXiv) → Markdown via pymupdf4llm (or marker-pdf when
+            enabled and installed) → heading-aware chunks in an FTS5 index. Files and chunks are
+            stored per paper, not per workspace, so a paper is fetched and parsed once ever.
+Extraction  one workhorse-tier call per paper returns a validated MatrixRow; custom question
+            columns are answered in a second, smaller call only for the columns still missing.
+            Papers without an accessible PDF fall back to an abstract-only row (flagged as such)
+            on the lite tier.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import os
+import re
+from pathlib import Path
+
+import httpx
+
+from . import config
+from .llm_client import BudgetExceeded, LLMError
+from .runtime import RunContext
+from .schemas import CustomColumn, LLMCustomAnswers, LLMMatrix
+
+MAX_PDF_BYTES = 45 * 1024 * 1024
+MAX_PAGES = 60
+CHUNK_CHARS = 1800
+FULLTEXT_CHARS = 80_000  # ≈20k tokens handed to the extractor per paper
+
+_parse_sem: asyncio.Semaphore | None = None
+_HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
+_BOLD_HEADING = re.compile(r"^\*\*(\d+(?:\.\d+)*\.?\s+[^*]{3,80})\*\*\s*$")
+_REFERENCES = re.compile(r"^(?:\d+\.?\s*)?(references|bibliography|works cited|literature cited)\b", re.I)
+
+
+def marker_available() -> bool:
+    try:
+        return importlib.util.find_spec("marker") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def markdown_path(paper_id: str) -> Path:
+    return config.markdown_dir() / f"{paper_id}.md"
+
+
+def read_markdown(paper_id: str) -> str:
+    path = markdown_path(paper_id)
+    return path.read_text("utf-8", errors="replace") if path.exists() else ""
+
+
+# ───────────────────────────── Download ─────────────────────────────
+
+
+def _pdf_candidates(paper: dict) -> list[str]:
+    urls = []
+    if paper.get("arxiv_id"):
+        urls.append(f"https://arxiv.org/pdf/{paper['arxiv_id']}")
+    if paper.get("pdf_url"):
+        urls.append(paper["pdf_url"])
+    return list(dict.fromkeys(urls))
+
+
+async def download_pdf(http: httpx.AsyncClient, paper: dict) -> Path | None:
+    target = config.pdf_dir() / f"{paper['id']}.pdf"
+    if target.exists() and target.stat().st_size > 1024:
+        return target
+    for url in _pdf_candidates(paper):
+        try:
+            async with http.stream("GET", url, headers={"Accept": "application/pdf,*/*"}) as res:
+                if res.status_code != 200:
+                    continue
+                data = bytearray()
+                async for block in res.aiter_bytes(64 * 1024):
+                    data.extend(block)
+                    if len(data) > MAX_PDF_BYTES:
+                        break
+                if len(data) > MAX_PDF_BYTES or not bytes(data[:1024]).lstrip().startswith(b"%PDF"):
+                    continue  # too large, or an HTML landing page / paywall
+                target.write_bytes(data)
+                return target
+        except (httpx.HTTPError, OSError):
+            continue
+    return None
+
+
+# ───────────────────────────── Parse & chunk ─────────────────────────────
+
+
+def _to_markdown(pdf_path: Path, parser: str) -> str:
+    if parser == "marker" and marker_available():
+        try:
+            from marker.converters.pdf import PdfConverter
+            from marker.models import create_model_dict
+            from marker.output import text_from_rendered
+
+            rendered = PdfConverter(artifact_dict=create_model_dict())(str(pdf_path))
+            text, _, _ = text_from_rendered(rendered)
+            if text and text.strip():
+                return text
+        except Exception:
+            pass  # fall back to the default parser
+    import pymupdf
+    import pymupdf4llm
+
+    try:
+        pymupdf.set_messages(path=os.devnull)  # the parser is chatty on stdout
+    except Exception:
+        pass
+    with pymupdf.open(str(pdf_path)) as doc:
+        pages = list(range(min(doc.page_count, MAX_PAGES)))
+        # OCR is off: research PDFs carry a text layer, and OCR is slow and needs extra binaries.
+        # Older parser versions do not know every keyword, so fall back progressively.
+        for kwargs in ({"show_progress": False, "use_ocr": False}, {"show_progress": False}, {}):
+            try:
+                return pymupdf4llm.to_markdown(doc, pages=pages, **kwargs)
+            except TypeError:
+                continue
+    return ""
+
+
+def clean_markdown(markdown: str) -> str:
+    """Remove parser artefacts: text recovered from inside figures, HTML comments and line-break tags."""
+    text = re.sub(r"<!--\s*Start of picture text\s*-->.*?<!--\s*End of picture text\s*-->", " ", markdown, flags=re.S | re.I)
+    text = re.sub(r"<!--.*?-->", " ", text, flags=re.S)
+    text = re.sub(r"<br\s*/?>", " ", text, flags=re.I)
+    return re.sub(r"\n{4,}", "\n\n\n", text)
+
+
+def chunk_markdown(markdown: str) -> list[tuple[str, str]]:
+    """Split Markdown into (section, text) chunks of roughly CHUNK_CHARS, never across headings."""
+    chunks: list[tuple[str, str]] = []
+    section = ""
+    buffer: list[str] = []
+    size = 0
+
+    def flush() -> None:
+        nonlocal buffer, size
+        text = "\n".join(buffer).strip()
+        if len(text) >= 40:
+            chunks.append((section, text))
+        buffer, size = [], 0
+
+    for paragraph in re.split(r"\n\s*\n", markdown):
+        paragraph = paragraph.strip()
+        if not paragraph:
+            continue
+        first = paragraph.split("\n", 1)[0].strip()
+        heading = _HEADING.match(first) or _BOLD_HEADING.match(first)
+        if heading:
+            flush()
+            section = re.sub(r"[*_`#]+", "", heading.group(heading.lastindex or 1)).strip()[:120]
+            rest = paragraph.split("\n", 1)[1].strip() if "\n" in paragraph else ""
+            if not rest:
+                continue
+            paragraph = rest
+        if size + len(paragraph) > CHUNK_CHARS and buffer:
+            flush()
+        while len(paragraph) > CHUNK_CHARS * 2:  # a table or an unbroken block
+            cut = paragraph.rfind(" ", 0, CHUNK_CHARS * 2)
+            cut = cut if cut > CHUNK_CHARS else CHUNK_CHARS * 2
+            buffer.append(paragraph[:cut])
+            flush()
+            paragraph = paragraph[cut:].strip()
+        buffer.append(paragraph)
+        size += len(paragraph)
+    flush()
+    return chunks
+
+
+def is_reference_section(section: str) -> bool:
+    return bool(_REFERENCES.match(section or ""))
+
+
+def body_text(markdown: str, limit: int = FULLTEXT_CHARS) -> tuple[str, bool]:
+    """The paper without its bibliography, trimmed to `limit` chars (head + tail). Returns (text, was_trimmed)."""
+    kept: list[str] = []
+    for section, text in chunk_markdown(markdown):
+        if is_reference_section(section):
+            break
+        kept.append(f"## {section}\n{text}" if section else text)
+    body = "\n\n".join(kept) or markdown
+    if len(body) <= limit:
+        return body, False
+    head, tail = int(limit * 0.68), int(limit * 0.32)
+    return f"{body[:head]}\n\n[… middle of the paper omitted for length …]\n\n{body[-tail:]}", True
+
+
+async def index_pdf(ctx_db, paper_id: str, pdf_path: Path, parser: str) -> bool:
+    """Parse a PDF on a worker thread and index its chunks. Returns False when no text came out."""
+    global _parse_sem
+    if _parse_sem is None:
+        _parse_sem = asyncio.Semaphore(max(2, min(4, (os.cpu_count() or 4) // 2)))  # parsing is CPU-bound native code
+    async with _parse_sem:
+        try:
+            markdown = clean_markdown(await asyncio.to_thread(_to_markdown, pdf_path, parser))
+        except Exception:
+            markdown = ""
+    if len(markdown.strip()) < 500:  # scanned image PDF or a parser failure
+        ctx_db.set_paper(paper_id, pdf_status="failed")
+        return False
+    markdown_path(paper_id).write_text(markdown, "utf-8")
+    ctx_db.replace_chunks(paper_id, chunk_markdown(markdown))
+    ctx_db.set_paper(paper_id, pdf_status="parsed", md_path=str(markdown_path(paper_id)))
+    return True
+
+
+def reset_parse_limiter() -> None:
+    """The semaphore is bound to an event loop; the server calls this when it (re)starts."""
+    global _parse_sem
+    _parse_sem = None
+
+
+async def ingest_pdfs(ctx: RunContext, paper_ids: list[str]) -> dict:
+    """Download + parse the given papers (skipping any already parsed)."""
+    db = ctx.db
+    parser = config.load_settings().pdf_parser
+    todo = [p for p in (db.get_paper(pid) for pid in paper_ids) if p and p["pdf_status"] in ("none", "failed") and _pdf_candidates(p)]
+    for pid in paper_ids:
+        p = db.get_paper(pid)
+        if p and p["pdf_status"] == "none" and not _pdf_candidates(p):
+            db.set_paper(pid, pdf_status="unavailable")
+    stats = {"parsed": 0, "failed": 0, "requested": len(todo)}
+    if not todo:
+        return stats
+    gate = asyncio.Semaphore(4)
+    done = 0
+
+    async def one(paper: dict) -> None:
+        nonlocal done
+        async with gate:
+            path = await download_pdf(ctx.sources.http, paper)
+            if path is None:
+                db.set_paper(paper["id"], pdf_status="unavailable")
+                stats["failed"] += 1
+            elif await index_pdf(db, paper["id"], path, parser):
+                stats["parsed"] += 1
+            else:
+                stats["failed"] += 1
+            done += 1
+            if done % 4 == 0 or done == len(todo):
+                ctx.log(f"PDFs processed: {done}/{len(todo)} ({stats['parsed']} parsed)")
+
+    await asyncio.gather(*(one(p) for p in todo))
+    return stats
+
+
+# ───────────────────────────── Matrix extraction ─────────────────────────────
+
+_EXTRACT_SYSTEM = (
+    "You extract structured facts from research papers for a comparison table. Report only what the paper states; "
+    "use an empty string or empty list when the paper does not say. Be concrete: name architectures, datasets and "
+    "numbers rather than describing them generically. Write for an expert reader, without filler."
+)
+
+
+async def _extract_one(ctx: RunContext, paper: dict, columns: list[CustomColumn], existing: dict | None) -> bool:
+    db, wid = ctx.db, ctx.wid
+    markdown = read_markdown(paper["id"]) if paper["pdf_status"] == "parsed" else ""
+    if markdown:
+        text, trimmed = body_text(markdown)
+        source, tier = "fulltext", "workhorse"
+    else:
+        text, trimmed = (paper.get("abstract") or paper.get("tldr") or ""), False
+        source, tier = "abstract", "lite"
+    if len(text.strip()) < 80:
+        return False
+    header = f"Title: {paper['title']}\nYear: {paper.get('year') or 'unknown'}\nVenue: {paper.get('venue') or 'unknown'}\n"
+    material = (
+        f"{header}\n<paper>\n{text}\n</paper>" if source == "fulltext"
+        else f"{header}\nOnly the abstract is available:\n<abstract>\n{text}\n</abstract>\n"
+             "Fill what the abstract supports and leave the rest empty."
+    )
+
+    data = dict(existing or {})
+    data.setdefault("custom", {})
+    # Re-extract when we now have full text for a row that was built from the abstract.
+    needs_base = existing is None or (existing.get("source") == "abstract" and source == "fulltext")
+    model = existing.get("model", "") if existing else ""
+    if needs_base:
+        row = await ctx.llm.structured(
+            tier, LLMMatrix, f"Extract the comparison-table fields for this paper.\n\n{material}",
+            system=_EXTRACT_SYSTEM, purpose="matrix_extraction", ctx=ctx.billing, max_tokens=4000,
+        )
+        custom = data["custom"] if not (existing and existing.get("source") == "abstract" and source == "fulltext") else {}
+        data = {**row.model_dump(), "custom": custom}
+        model = ctx.llm.model_for(tier)
+        if trimmed:
+            ctx.notes["trimmed_papers"] = ctx.notes.get("trimmed_papers", 0) + 1
+
+    missing = [c for c in columns if c.key not in data["custom"]]
+    if missing:
+        questions = "\n".join(f'- key "{c.key}": {c.question}' for c in missing)
+        try:
+            answers = await ctx.llm.structured(
+                tier, LLMCustomAnswers,
+                "Answer each question about this paper in at most two sentences. If the paper does not say, answer "
+                f'"Not reported".\n\nQuestions:\n{questions}\n\n{material}',
+                system=_EXTRACT_SYSTEM, purpose="matrix_custom_columns", ctx=ctx.billing, max_tokens=2500,
+            )
+            wanted = {c.key for c in missing}
+            for a in answers.answers:
+                if a.key in wanted:
+                    data["custom"][a.key] = a.answer.strip()
+        except BudgetExceeded:
+            raise
+        except LLMError as exc:
+            ctx.log(f"Custom columns failed for “{paper['title'][:60]}”: {exc}", "warn")
+    elif not needs_base:
+        return False
+    data.pop("source", None), data.pop("model", None), data.pop("extracted_at", None)
+    db.save_matrix_row(wid, paper["id"], data, source if needs_base else (existing or {}).get("source", source), model)
+    return True
+
+
+async def extract_matrix(ctx: RunContext, paper_ids: list[str]) -> dict:
+    """Create or complete matrix rows for the given papers, in parallel."""
+    db, wid = ctx.db, ctx.wid
+    ws = db.get_workspace(wid) or {}
+    columns = [CustomColumn(**c) for c in (ws.get("config") or {}).get("custom_columns", [])]
+    existing = db.matrix_rows(wid)
+    stats = {"extracted": 0, "failed": 0, "skipped": 0}
+    if not ctx.llm.ready():
+        ctx.log("Matrix extraction needs an LLM API key (Settings).", "warn")
+        return stats
+    papers = [p for p in (db.get_paper(pid) for pid in paper_ids) if p]
+    total, done = len(papers), 0
+    budget_hit = False
+
+    async def one(paper: dict) -> None:
+        nonlocal done, budget_hit
+        if budget_hit:
+            return
+        try:
+            changed = await _extract_one(ctx, paper, columns, existing.get(paper["id"]))
+            stats["extracted" if changed else "skipped"] += 1
+        except BudgetExceeded:
+            budget_hit = True
+        except LLMError as exc:
+            stats["failed"] += 1
+            ctx.log(f"Extraction failed for “{paper['title'][:60]}”: {exc}", "warn")
+        done += 1
+        if done % 5 == 0 or done == total:
+            ctx.log(f"Matrix rows: {done}/{total}")
+            ctx.emit({"type": "matrix_updated"})
+
+    await asyncio.gather(*(one(p) for p in papers))
+    if budget_hit:
+        ctx.log(f"Stopped extracting: the per-run budget (${config.load_settings().run_budget_usd:.2f}) was reached.", "warn")
+    if ctx.notes.get("trimmed_papers"):
+        ctx.log(f"{ctx.notes['trimmed_papers']} long paper(s) were trimmed to ~{FULLTEXT_CHARS // 1000}k characters (start + end) for extraction.")
+    return stats

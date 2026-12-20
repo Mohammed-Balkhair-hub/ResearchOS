@@ -1,0 +1,217 @@
+<div align="center">
+
+<img src="docs/assets/icon-512.png" width="96" alt="ResearchOS logo">
+
+# ResearchOS
+
+**Map a research field. Find what is actually open.**
+
+A local-first research operating system: it maps the literature of a research direction, reads the papers into a comparison matrix, audits citations, and proposes research gaps only after trying to find the paper that already solved them.
+
+[![CI](https://github.com/Mohammed-Balkhair-hub/ResearchOS/actions/workflows/ci.yml/badge.svg)](https://github.com/Mohammed-Balkhair-hub/ResearchOS/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Mohammed-Balkhair-hub/ResearchOS?color=F09021)](https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/latest)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-194F6B)](LICENSE)
+![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20iPad-00A6A6)
+
+[**Download**](https://mohammed-balkhair-hub.github.io/ResearchOS/) · [Features](#features) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Contributing](CONTRIBUTING.md)
+
+<img src="docs/assets/screenshot-map.png" alt="A citation map of sixty papers on sparse autoencoders, coloured by cluster, with critiquing and extending citations highlighted" width="900">
+
+</div>
+
+## Features
+
+| | |
+|---|---|
+| **Citation map** | The key papers, the papers citing them, the references they share and the foundations the field keeps returning to, ranked by influence and grouped into clusters. |
+| **Comparison matrix** | PDFs are parsed and read into a table: problem, method, datasets, metrics, results, limitations. Add your own question as a column and it is answered for every paper. |
+| **Citation audit** | Finds the sentence in which one paper cites another and classifies the stance: supporting, critiquing, extending or mentioning. |
+| **Grounded chat** | Questions answered from the papers you select, with numbered citations back to the exact passage and KaTeX-rendered mathematics. |
+| **Frontier scan** | Splits the field into sub-problems, measures how settled each one is, proposes gaps only in the young ones, and tries to refute every gap before showing it. |
+| **Stress-test an idea** | A hostile reviewer hunts for prior work, then lists fatal flaws, weaknesses with fixes, hard questions and the cheapest experiment that could kill the idea. |
+| **One-click updates** | *Check for New Papers* merges what was published since the last run. Nothing already processed is searched, read or paid for again. |
+
+Everything is stored on your machine. The only network calls go to the scholarly indexes (OpenAlex, arXiv, Semantic Scholar), to open-access PDF hosts, and to the AI provider you choose. There is no account and no telemetry.
+
+## Download
+
+Installers for **macOS** (Apple Silicon and Intel) and **Windows** are on the [download page](https://mohammed-balkhair-hub.github.io/ResearchOS/) and under [Releases](https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/latest).
+
+The apps are not code-signed yet, so the operating system asks for confirmation on first launch:
+
+- **macOS:** open the app once, then *System Settings → Privacy & Security → Open Anyway* (or run `xattr -dr com.apple.quarantine /Applications/ResearchOS.app`).
+- **Windows:** on the SmartScreen prompt choose *More info → Run anyway*.
+
+### What you need
+
+- **Nothing** to map a field: search, citation graph, ranking, clustering and PDF parsing work without any key.
+- **An AI API key** for the matrix, stance verdicts, chat and ideas: Google Gemini, OpenAI, Anthropic or OpenRouter (Settings → AI provider).
+- **Recommended, free:** an [OpenAlex API key](https://openalex.org/settings/api). Without one, requests share a small daily allowance per network address. A Semantic Scholar key adds search recall and ready-made citation sentences.
+
+## Quick start
+
+Run from source on macOS, Windows or Linux. Requires Python 3.11+ and Node.js 20+.
+
+```bash
+git clone https://github.com/Mohammed-Balkhair-hub/ResearchOS.git
+cd ResearchOS
+python3 -m venv .venv
+.venv/bin/pip install -r backend/requirements.txt
+cd frontend && npm install && npm run build && cd ..
+.venv/bin/python backend/main.py
+```
+
+Open <http://127.0.0.1:8787>. On Windows use `.venv\Scripts\python` and `.venv\Scripts\pip`.
+
+For frontend development, keep the backend running and start `npm run dev` in `frontend/` (Vite on <http://localhost:5173>, proxying `/api` and `/ws`).
+
+## How it works
+
+```
+direction ──► query plan ──► OpenAlex · arXiv · Semantic Scholar ──► dedup + rank fusion + velocity
+                                                                          │
+                                              lite tier: abstract triage ◄┘
+                                                         │
+seeds ──► citers of the seeds + references the seeds share + hubs the whole map cites ──► citation graph
+                                                         │
+                              PageRank · clusters (citations + bibliographic coupling)
+                                                         │
+          PDFs ──► Markdown ──► passage index ──► workhorse tier: matrix rows (+ your custom columns)
+                                                         │
+          citation sentences (full text / Semantic Scholar) ──► lite tier: stance verdicts
+                                                         │
+          reasoning tier: grounded chat · frontier scan · adversarial critique
+```
+
+### Typing a direction in plain language
+
+OpenAlex and arXiv match every word of a query literally, so one misspelling or one filler word returns nothing. The direction you type is therefore never sent as-is. With an AI key, the lite tier rewrites it into clean keyword queries. Without one, [`query_builder.py`](backend/core/query_builder.py) does the same job offline:
+
+- request wording is dropped ("for example", "all recent techniques", "trade-offs"), conservatively, so real subject terms such as "radiance fields" or "architecture search" survive;
+- misspellings are corrected against the vocabulary of the literature itself: `sythesesi` → `synthesis`;
+- the phrases that literature keeps repeating become extra queries;
+- if strict matching still finds too little, the search widens to any-word matching, ranked by relevance;
+- papers are ranked by how well they match the subject vocabulary first, so famous but off-topic work cannot lead.
+
+### Finding gaps: the frontier scan
+
+Proposing gaps from a broad map produces ideas that sound open and turn out to be solved, because the map only shows what its seed search surfaced. The frontier scan ([`frontier.py`](backend/core/frontier.py)) goes deep before it proposes anything, and tries to kill every proposal before showing it:
+
+1. **Decompose** the map into 6–8 concrete sub-problems.
+2. **Deep-dive** each one with its own targeted search and **measure its maturity** from the literature itself: how many papers match, how that number moves year by year, how old the line of work is, whether surveys exist. Stages: emerging, growing, maturing, saturated.
+3. **Assess** what is convincingly solved and what is still open in each.
+4. **Select the frontier**: young, accelerating sub-problems with open aspects. Saturated ones are never chosen while anything else qualifies. The frontier's key papers are merged into the map.
+5. **Claim** gaps only inside frontier sub-problems, each as a falsifiable statement of absence ("No published method does X under Y") with the queries that would find a refuting paper.
+6. **Verify**: hunt for that paper over two rounds, the second steered by what the first found. *Solved* → ruled out and kept on record with the paper that did it. *Partly solved* → narrowed to what is left, then checked again. A "solved" verdict that cannot name a paper is not accepted.
+
+Each surviving gap shows its sub-problem, how many papers were read, the queries used, and the closest prior work with what it leaves open.
+
+### The incremental update
+
+*Check for New Papers* runs the same stages restricted to what is new:
+
+- searches only for work published after the last run (minus an overlap for indexing lag) and asks which new papers cite your map;
+- skips, **before any paid call**, every paper already triaged (kept or rejected), every PDF already parsed, every matrix row already extracted and every citation already audited;
+- answers any repeated model request from a local response cache at zero cost;
+- never re-partitions the map: existing papers keep their cluster, colour and label, and newcomers join the cluster they cite;
+- ends with a **Delta Impact** report: new papers that critique work in your map, newly retracted papers, high-impact arrivals, emerging clusters, and new papers that close a gap you saved.
+
+## Models, tiers and cost
+
+Work is routed to three tiers, each with its own model ID (Settings → Models). Any model ID can be typed into any tier; once a key is saved the fields suggest the provider's live model list, and **Test** confirms a model works in one call.
+
+| Tier | Used for | Volume |
+|---|---|---|
+| Lite | query expansion, abstract triage, cluster names, stance verdicts | many small calls |
+| Workhorse | PDF → comparison matrix, sub-problem assessment, gap verification | one call per paper or claim |
+| Reasoning | chat, sub-problem decomposition, gap claims, adversarial critique | few, large |
+
+Every call is logged with its tokens and estimated cost (sidebar → Spend), and a per-run **budget** stops a job before it exceeds the amount you set. Reading full papers on the workhorse tier is usually the largest share of a run, so a cheaper model there lowers cost the most.
+
+Default model presets live in `PRESETS` in [`backend/core/config.py`](backend/core/config.py), next to the price table used for cost estimates.
+
+## Where your data lives
+
+| OS | Folder |
+|---|---|
+| macOS | `~/Library/Application Support/ResearchOS` |
+| Windows | `%LOCALAPPDATA%\ResearchOS` |
+| Linux | `~/.local/share/ResearchOS` |
+
+It holds `researchos.sqlite3`, `settings.json`, `pdfs/`, `markdown/` and `graphs/*.graphml`. Set `RESEARCHOS_DATA_DIR` to use another location. API keys are stored in `settings.json` (file mode 0600 on macOS and Linux) and are never sent to the browser unmasked.
+
+## iPad
+
+The iPad is a client of the app running on your Mac or PC.
+
+1. On the computer: Settings → **iPad access** → turn it on → **Restart to apply**. The server now listens on your network and shows its address and a PIN.
+2. On the iPad (same Wi-Fi, or the same Tailscale network): open that address in Safari and enter the PIN.
+3. Share → **Add to Home Screen** for a full-screen app icon.
+
+Remote devices need the PIN, and changing the PIN signs every device out. Over plain `http://` on a LAN, Safari installs the Home Screen app but does not run the service worker; for the full offline-capable PWA serve it over HTTPS, for example `tailscale serve --bg 8787`.
+
+A Capacitor configuration for a native iPadOS wrapper is included in [`frontend/capacitor.config.ts`](frontend/capacitor.config.ts). It is configured but has not been built or tested yet.
+
+## Building the desktop apps
+
+```bash
+packaging/build_mac.sh                 # dist/ResearchOS.app and dist/ResearchOS.dmg (this Mac's architecture)
+packaging/build_mac.sh --arch x86_64   # Intel build, on an Intel Mac or with an x86_64 Python under Rosetta
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\build_win.ps1 -Zip
+```
+
+Both bundle the Python backend and the built frontend with PyInstaller; [`packaging/launcher.py`](packaging/launcher.py) picks a free local port, starts the server and opens it in a native window (pywebview). `--headless` serves without a window and `--selfcheck` prints the bundled component versions. Release builds are produced by [GitHub Actions](.github/workflows/release.yml) when a `v*` tag is pushed.
+
+## Tests
+
+```bash
+.venv/bin/pip install -r backend/requirements-dev.txt
+.venv/bin/python -m pytest backend/tests -q
+```
+
+The suite is offline: no network, no API keys. It covers identifier cleaning and deduplication, query interpretation, PageRank, citation-sentence extraction, chunking and full-text search, settings masking, structured-output retry with caching and billing, the budget guard, a full build → update → update cycle that proves repeat runs make no paid calls, the frontier scan, and the HTTP access guard. `test_providers.py` points the real Gemini, OpenAI and Anthropic SDKs at a local mock of each vendor's API.
+
+## Repository layout
+
+```
+backend/
+  main.py                 FastAPI app: REST, WebSocket progress, SSE chat, static frontend, LAN guard
+  core/
+    config.py             data paths, settings, provider presets, price table
+    schemas.py            Pydantic v2 models: paper records, API models, LLM output schemas
+    db.py                 thread-safe SQLite, alias-based dedup, FTS5 passage index, cost meter, GraphML export
+    llm_client.py         Gemini / OpenAI / Anthropic / OpenRouter: tiers, JSON validation, cache, cost, budget
+    discovery.py          source clients, rank fusion, velocity ranking, triage
+    query_builder.py      plain-language direction → search queries
+    graph_auditor.py      graph expansion, PageRank, clustering, citation sentences, stance audit
+    pdf_extractor.py      PDF download, Markdown, chunking, matrix extraction
+    frontier.py           sub-problems, maturity, falsifiable gap claims, verification
+    synthesis_agents.py   grounded chat, adversarial critique, live prior-work search
+    pipeline.py           build / update / extract / audit / gaps / critique jobs, Delta Impact report
+  tests/
+frontend/
+  src/api/client.ts       typed REST + WebSocket + SSE client (the frontend/backend contract)
+  src/components/         graph, matrix, chat, ideas, paper inspector, settings
+packaging/                PyInstaller spec, launcher, macOS and Windows build scripts
+docs/                     the download page (GitHub Pages)
+```
+
+## Limits worth knowing
+
+- Paywalled papers have no PDF to fetch. They get an abstract-level matrix row, marked as such, until you attach the PDF yourself in the paper inspector.
+- The stance audit only covers citations whose sentences could be found: the citing paper must be parsed, or Semantic Scholar must have contexts for it.
+- Long papers are trimmed to about 80,000 characters (start and end) for matrix extraction; the log says how many were trimmed.
+- Scanned PDFs without a text layer are skipped. OCR is off by design.
+- arXiv allows one request every three seconds, so a frontier scan takes a few minutes.
+- Model output is not ground truth. The app shows its evidence (quotes, queries, papers read) so that you can check it.
+
+## Citing
+
+If ResearchOS is useful in your research, see [`CITATION.cff`](CITATION.cff) or use GitHub's *Cite this repository* button.
+
+## License
+
+ResearchOS is developed by [Mohammed Balkhair](https://github.com/Mohammed-Balkhair-hub) and released under the [GNU Affero General Public License v3.0](LICENSE). The desktop apps bundle [PyMuPDF](https://pymupdf.io), which is distributed under the same licence.

@@ -1,0 +1,21 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/dev-dist/
+frontend/ios/
+
+# Packaging output
+build/
+dist/
+packaging/assets/
+
+# Local data (the app itself stores its library in the OS app-data folder, not here)
+*.sqlite3
+.DS_Store

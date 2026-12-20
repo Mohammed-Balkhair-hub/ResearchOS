@@ -1,0 +1,81 @@
+name: Release
+
+# Push a tag such as v0.1.0 to build the desktop apps and attach them to a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  release:
+    name: Create the release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release notes from the changelog
+        run: |
+          version="${TAG#v}"
+          awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
+          cat notes.md
+      - name: Create (or keep) the release
+        run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "ResearchOS ${TAG#v}" --notes-file notes.md
+
+  macos:
+    name: macOS (${{ matrix.name }})
+    needs: release
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Apple Silicon, runner: macos-latest, arch: arm64, asset: ResearchOS-macOS-AppleSilicon.dmg }
+          - { name: Intel, runner: macos-26-intel, arch: x86_64, asset: ResearchOS-macOS-Intel.dmg }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the app and disk image
+        run: PYTHON=python3 packaging/build_mac.sh --arch ${{ matrix.arch }}
+      - name: Check the bundle
+        run: dist/ResearchOS.app/Contents/MacOS/ResearchOS --selfcheck
+      - name: Upload to the release
+        run: |
+          mv dist/ResearchOS.dmg "${{ matrix.asset }}"
+          gh release upload "$TAG" "${{ matrix.asset }}" --clobber
+
+  windows:
+    name: Windows (x64)
+    needs: release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the app
+        shell: pwsh
+        run: ./packaging/build_win.ps1 -Zip
+      - name: Check the bundle
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\ResearchOS\ResearchOS.exe" -ArgumentList "--selfcheck" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Self-check failed with exit code $($p.ExitCode)" }
+      - name: Upload to the release
+        shell: pwsh
+        run: |
+          Move-Item "dist\ResearchOS-win-x64.zip" "ResearchOS-Windows-x64.zip"
+          gh release upload $env:TAG "ResearchOS-Windows-x64.zip" --clobber

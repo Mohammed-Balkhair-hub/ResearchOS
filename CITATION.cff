@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use ResearchOS in your research, please cite it as below."
+title: "ResearchOS: a local-first research operating system"
+type: software
+authors:
+  - family-names: Balkhair
+    given-names: Mohammed
+version: 0.1.0
+date-released: 2026-12-20
+license: AGPL-3.0-only
+repository-code: "https://github.com/Mohammed-Balkhair-hub/ResearchOS"
+url: "https://mohammed-balkhair-hub.github.io/ResearchOS/"
+abstract: >-
+  ResearchOS maps the literature of a research direction into a citation graph, reads papers into a
+  structured comparison matrix, audits citation stances, answers questions grounded in the papers,
+  and proposes research gaps that have survived a prior-work search.
+keywords:
+  - literature review
+  - citation graph
+  - research gaps
+  - large language models

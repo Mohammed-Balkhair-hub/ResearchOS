@@ -1,0 +1,845 @@
+"""ResearchOS backend: FastAPI app, REST endpoints, WebSocket progress stream, static frontend.
+
+Run for development:   python backend/main.py            (http://127.0.0.1:8787)
+Packaged apps call:    serve(port=<free port>, on_ready=<open the window>)
+
+Security model
+  * Default: bound to 127.0.0.1 only. Loopback requests are trusted, but the Host header must
+    also be a loopback name (defeats DNS-rebinding from a web page).
+  * LAN mode (Settings → iPad access): bound to 0.0.0.0. Non-loopback clients must exchange the
+    PIN for a bearer token; PIN attempts are rate-limited per client address.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import sys
+import time
+import traceback
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Callable
+
+import uvicorn
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field
+
+BACKEND_DIR = Path(__file__).resolve().parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from core import config, graph_auditor, pdf_extractor, pipeline, synthesis_agents  # noqa: E402
+from core.db import Database, new_id, now_iso  # noqa: E402
+from core.discovery import Sources, SourceUnavailable  # noqa: E402
+from core.llm_client import LLMClient, LLMError  # noqa: E402
+from core.runtime import RunContext  # noqa: E402
+from core.schemas import ChatScope, CustomColumn, JobInfo, PaperRecord, WorkspaceConfig  # noqa: E402
+
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def frontend_dir() -> Path | None:
+    candidates = [
+        os.environ.get("RESEARCHOS_FRONTEND_DIR"),
+        str(Path(getattr(sys, "_MEIPASS", "")) / "frontend_dist") if getattr(sys, "_MEIPASS", None) else None,
+        str(BACKEND_DIR.parent / "frontend" / "dist"),
+    ]
+    for c in candidates:
+        if c and (Path(c) / "index.html").exists():
+            return Path(c)
+    return None
+
+
+# ───────────────────────────── Event hub & job manager ─────────────────────────────
+
+
+class Hub:
+    """Fan-out of workspace events to WebSocket subscribers."""
+
+    def __init__(self, on_change: Callable[[str], None] | None = None) -> None:
+        self._subs: dict[str, set[asyncio.Queue]] = {}
+        self.on_change = on_change  # called before graph/matrix change events go out
+
+    def subscribe(self, wid: str) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=2000)
+        self._subs.setdefault(wid, set()).add(q)
+        return q
+
+    def unsubscribe(self, wid: str, q: asyncio.Queue) -> None:
+        self._subs.get(wid, set()).discard(q)
+
+    def publish(self, wid: str, event: dict) -> None:
+        if self.on_change and event.get("type") in ("graph_updated", "matrix_updated"):
+            self.on_change(wid)
+        for q in list(self._subs.get(wid, ())):
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                pass  # a stalled client must not block the pipeline
+
+
+class Jobs:
+    """At most one job per workspace, run as an asyncio task on the server loop."""
+
+    def __init__(self, db: Database, llm: LLMClient, hub: Hub) -> None:
+        self.db, self.llm, self.hub = db, llm, hub
+        self.active: dict[str, tuple[JobInfo, asyncio.Task]] = {}
+
+    def info(self, wid: str) -> JobInfo | None:
+        entry = self.active.get(wid)
+        return entry[0] if entry else None
+
+    def start(self, wid: str, kind: str, options: dict) -> JobInfo:
+        if wid in self.active:
+            raise HTTPException(409, "A job is already running in this workspace.")
+        run_id = self.db.start_run(wid, kind)
+        job = JobInfo(id=run_id, kind=kind, started_at=now_iso(), stage="Starting")  # type: ignore[arg-type]
+        task = asyncio.create_task(self._run(wid, job, options))
+        self.active[wid] = (job, task)
+        self.hub.publish(wid, {"type": "progress", "job": job.model_dump()})
+        return job
+
+    def cancel(self, wid: str) -> bool:
+        entry = self.active.get(wid)
+        if not entry:
+            return False
+        entry[1].cancel()
+        return True
+
+    async def shutdown(self) -> None:
+        tasks = [t for _, t in self.active.values()]
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _run(self, wid: str, job: JobInfo, options: dict) -> None:
+        db, hub = self.db, self.hub
+
+        def emit(event: dict) -> None:
+            hub.publish(wid, event)
+
+        def set_progress(stage: str, fraction: float) -> None:
+            job.stage, job.progress = stage, round(fraction, 3)
+            emit({"type": "progress", "job": job.model_dump()})
+            emit({"type": "cost", "total_usd": db.workspace_cost(wid)})
+
+        sources = Sources(log=lambda message, level: emit(db.add_event(wid, level, job.stage, message)))
+        ctx = RunContext(db=db, llm=self.llm, sources=sources, wid=wid, run_id=job.id, kind=job.kind, emit=emit, set_progress=set_progress)
+        delta = None
+        try:
+            result = await pipeline.HANDLERS[job.kind](ctx, options)
+            delta = result.model_dump() if result is not None else None
+            job.status, job.progress, job.stage = "done", 1.0, "Done"
+        except asyncio.CancelledError:
+            job.status, job.stage = "cancelled", "Cancelled"
+            ctx.log("Job cancelled. Everything completed so far has been kept.", "warn")
+        except (pipeline.PipelineError, LLMError, SourceUnavailable) as exc:
+            job.status, job.error, job.stage = "error", str(exc), "Failed"
+            ctx.log(str(exc), "error")
+        except Exception as exc:  # unexpected: keep the server alive and show what happened
+            traceback.print_exc()
+            job.status, job.error, job.stage = "error", f"{type(exc).__name__}: {exc}", "Failed"
+            ctx.log(f"Unexpected error — {type(exc).__name__}: {exc}", "error")
+        finally:
+            job.finished_at = now_iso()
+            try:
+                await asyncio.shield(sources.aclose())
+            except BaseException:
+                pass
+            db.finish_run(job.id, job.status, db.run_cost(job.id), job.error)
+            self.active.pop(wid, None)
+            emit({"type": "cost", "total_usd": db.workspace_cost(wid)})
+            emit({"type": "job_done", "job": job.model_dump(), "delta": delta})
+
+
+# ───────────────────────────── Request bodies ─────────────────────────────
+
+
+class PinBody(BaseModel):
+    pin: str
+
+
+class TestBody(BaseModel):
+    tier: str = "lite"
+
+
+class WorkspaceCreate(BaseModel):
+    query: str = Field(min_length=3, max_length=2000)
+    name: str | None = None
+    description: str = ""
+    config: dict = Field(default_factory=dict)
+
+
+class WorkspacePatch(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    config: dict | None = None
+
+
+class JobBody(BaseModel):
+    kind: str
+    options: dict = Field(default_factory=dict)
+
+
+class PaperPatch(BaseModel):
+    note: str | None = None
+    starred: bool | None = None
+    hidden: bool | None = None
+
+
+class AddPaperBody(BaseModel):
+    identifier: str = Field(min_length=3, max_length=600)
+
+
+class ColumnsBody(BaseModel):
+    columns: list[CustomColumn]
+
+
+class ChatBody(BaseModel):
+    message: str = Field(min_length=1, max_length=8000)
+    scope: ChatScope = Field(default_factory=ChatScope)
+
+
+class GapPatch(BaseModel):
+    status: str
+
+
+# ───────────────────────────── App factory ─────────────────────────────
+
+
+def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -> FastAPI:
+    state: dict[str, Any] = {"pin_failures": {}, "restart": False, "server": None}
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        pdf_extractor.reset_parse_limiter()
+        db = Database()
+        hub = Hub(on_change=db.touch_workspace)
+        llm = LLMClient(db)
+        app.state.db, app.state.hub, app.state.llm = db, hub, llm
+        app.state.jobs = Jobs(db, llm, hub)
+        # Runs left "running" by a crash or forced quit are not running any more.
+        db.execute("UPDATE runs SET status='cancelled', finished_at=? WHERE status='running'", (now_iso(),))
+        yield
+        await app.state.jobs.shutdown()
+        db.close()
+
+    app = FastAPI(title="ResearchOS", version=config.VERSION, lifespan=lifespan, docs_url=None, redoc_url=None)
+    app.state.restart_requested = False
+    lan_active = bound_host == "0.0.0.0"
+
+    def db() -> Database:
+        return app.state.db
+
+    def jobs() -> Jobs:
+        return app.state.jobs
+
+    def llm() -> LLMClient:
+        return app.state.llm
+
+    # ── auth guard ────────────────────────────────────────────────────────
+
+    def _authorised(client_host: str | None, host_header: str | None, token: str) -> tuple[bool, int, str]:
+        """(ok, status, reason). Loopback is trusted; everyone else needs LAN mode and a token."""
+        if client_host in LOOPBACK:
+            header = (host_header or "").strip()
+            hostname = header[1:].split("]", 1)[0] if header.startswith("[") else header.split(":", 1)[0]
+            if hostname and hostname not in LOOPBACK:
+                return False, 403, "Unexpected Host header."
+            return True, 200, ""
+        settings = config.load_settings()
+        if not (lan_active and settings.lan_enabled):
+            return False, 403, "Remote access is disabled on this ResearchOS server."
+        if not config.token_valid(settings, token):
+            return False, 401, "Enter the PIN shown in ResearchOS → Settings → iPad access."
+        return True, 200, ""
+
+    def _token_from(request: Request) -> str:
+        header = request.headers.get("authorization", "")
+        if header.lower().startswith("bearer "):
+            return header[7:].strip()
+        return request.query_params.get("token", "")
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next: Callable):
+        path = request.url.path
+        if request.method == "OPTIONS" or not path.startswith("/api"):
+            return await call_next(request)
+        client = request.client.host if request.client else None
+        if path in ("/api/health", "/api/auth/pin") and client not in LOOPBACK:
+            if not (lan_active and config.load_settings().lan_enabled):
+                return JSONResponse({"detail": "Remote access is disabled on this ResearchOS server."}, status_code=403)
+            return await call_next(request)
+        ok, status, reason = _authorised(client, request.headers.get("host"), _token_from(request))
+        if not ok:
+            return JSONResponse({"detail": reason}, status_code=status)
+        return await call_next(request)
+
+    app.add_middleware(
+        CORSMiddleware,
+        # In LAN mode the iPad wrapper (capacitor://localhost) and other devices call cross-origin;
+        # access is controlled by the bearer token, not by origin, and no cookies are used.
+        allow_origins=["*"] if lan_active else ["http://localhost:5173", "http://127.0.0.1:5173"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+        allow_credentials=False,
+    )
+
+    # ── serialisers ───────────────────────────────────────────────────────
+
+    def ws_or_404(wid: str) -> dict:
+        ws = db().get_workspace(wid)
+        if not ws:
+            raise HTTPException(404, "Workspace not found.")
+        return ws
+
+    def summary_out(row: dict) -> dict:
+        job = jobs().info(row["id"])
+        return {
+            "id": row["id"], "name": row["name"], "query": row["query"], "created_at": row["created_at"],
+            "updated_at": row["updated_at"], "last_run_at": row["last_run_at"], "paper_count": row["paper_count"],
+            "new_count": row["new_count"], "total_cost_usd": round(row["total_cost_usd"] or 0.0, 5),
+            "active_job": job.model_dump() if job else None,
+        }
+
+    def workspace_out(wid: str) -> dict:
+        ws = ws_or_404(wid)
+        row = next((r for r in db().list_workspaces() if r["id"] == wid), None) or {**ws, "paper_count": 0, "new_count": 0, "total_cost_usd": 0}
+        return {
+            **summary_out(row),
+            "description": ws["description"] or "",
+            "config": WorkspaceConfig.model_validate(ws["config"] or {}).model_dump(),
+            "queries": ws["queries"],
+            "stats": db().workspace_stats(wid),
+            "delta": ws["delta"],
+        }
+
+    def node_out(p: dict, stance: dict[str, dict[str, int]], rows: set[str]) -> dict:
+        rec = Database.to_record(p)
+        return {
+            "id": p["id"], "title": p["title"], "authors_short": rec.authors_short(), "year": p["year"], "venue": p["venue"] or "",
+            "citation_count": p["citation_count"] or 0, "velocity": rec.velocity(),
+            "relevance": p["relevance"], "pagerank": round(p["pagerank"] or 0.0, 4), "cluster": p["cluster"],
+            "role": p["role"] if p["role"] in ("seed", "neighbor", "manual") else "neighbor",
+            "is_new": bool(p["is_new"]), "starred": bool(p["starred"]), "has_fulltext": p["pdf_status"] == "parsed",
+            "has_matrix": p["id"] in rows, "is_retracted": bool(p["is_retracted"]),
+            "stance": {"supporting": 0, "contrasting": 0, "extending": 0, "mentioning": 0, **stance.get(p["id"], {})},
+        }
+
+    def clusters_out(wid: str, visible: set[str]) -> list[dict]:
+        out = []
+        for c in db().clusters(wid):
+            members = [m for m in c["members"] if m in visible]
+            if members:
+                out.append({"id": c["cluster_id"], "label": c["label"] or f"Cluster {c['cluster_id'] + 1}", "summary": c["summary"] or "",
+                            "size": len(members), "color_index": c["color_index"], "top_paper_ids": members[:5]})
+        return out
+
+    def stance_counts(edges: list[dict]) -> dict[str, dict[str, int]]:
+        counts: dict[str, dict[str, int]] = {}
+        for e in edges:
+            if e["stance"]:
+                bucket = counts.setdefault(e["dst"], {})
+                bucket[e["stance"]] = bucket.get(e["stance"], 0) + 1
+        return counts
+
+    def matrix_row_out(p: dict, row: dict) -> dict:
+        return {
+            "paper_id": p["id"], "title": p["title"], "authors_short": Database.to_record(p).authors_short(), "year": p["year"],
+            "cluster": p["cluster"], "source": row.get("source") or "abstract",
+            **{k: row.get(k) or "" for k in ("problem", "method", "key_contribution", "results", "limitations", "future_work", "code_url")},
+            **{k: row.get(k) or [] for k in ("datasets", "metrics", "baselines")},
+            "custom": row.get("custom") or {}, "model": row.get("model") or "", "extracted_at": row.get("extracted_at") or "",
+        }
+
+    def paper_out(wid: str, pid: str) -> dict:
+        p = db().workspace_paper(wid, pid)
+        if not p:
+            raise HTTPException(404, "Paper not found in this workspace.")
+        papers = {x["id"]: x for x in db().workspace_papers(wid)}
+        edges = [e for e in db().edges(wid) if e["src"] in papers and e["dst"] in papers]
+        rows = db().matrix_rows(wid)
+        cited_by, cites, neighbors = [], [], []
+        for e in edges:
+            if pid not in (e["src"], e["dst"]):
+                continue
+            other = papers[e["src"] if e["dst"] == pid else e["dst"]]
+            direction = "cited_by" if e["dst"] == pid else "cites"
+            if e["stance"]:
+                audit = {
+                    "citing_id": e["src"], "cited_id": e["dst"], "citing_title": papers[e["src"]]["title"],
+                    "cited_title": papers[e["dst"]]["title"], "stance": e["stance"], "confidence": e["confidence"] or 0.0,
+                    "evidence": e["evidence"] or "", "rationale": e["rationale"] or "",
+                    "source": e["context_source"] if e["context_source"] in ("semantic_scholar", "fulltext", "abstract") else "fulltext",
+                }
+                (cited_by if direction == "cited_by" else cites).append(audit)
+            else:
+                neighbors.append({"id": other["id"], "title": other["title"], "year": other["year"], "direction": direction})
+        row = rows.get(pid)
+        status = p["pdf_status"] if p["pdf_status"] in ("none", "parsed", "failed", "unavailable") else "none"
+        return {
+            **node_out(p, stance_counts(edges), set(rows)),
+            "authors": p["authors"], "abstract": p["abstract"] or "", "tldr": p["tldr"] or "", "doi": p["doi"] or "",
+            "arxiv_id": p["arxiv_id"] or "", "url": p["url"] or "", "pdf_url": p["pdf_url"] or "", "fields": p["fields"],
+            "note": p["note"] or "", "pdf_status": status, "matrix": matrix_row_out(p, row) if row else None,
+            "cited_by": sorted(cited_by, key=lambda a: a["confidence"], reverse=True),
+            "cites": sorted(cites, key=lambda a: a["confidence"], reverse=True),
+            "neighbors": sorted(neighbors, key=lambda n: n["year"] or 0, reverse=True)[:80],
+        }
+
+    def adhoc_context(wid: str, sources: Sources) -> RunContext:
+        hub: Hub = app.state.hub
+        return RunContext(db=db(), llm=llm(), sources=sources, wid=wid, run_id=new_id("r"), kind="build",
+                          emit=lambda event: hub.publish(wid, event), set_progress=lambda stage, fraction: None)
+
+    async def settings_out() -> dict:
+        settings = config.load_settings()
+        presets = {}
+        for name, preset in config.PRESETS.items():
+            live = await llm().list_models(name) if settings.api_keys.get(name) or name == "openrouter" else []
+            suggestions = list(dict.fromkeys([*preset["models"].values(), *preset["suggestions"], *live]))
+            presets[name] = {"label": preset["label"], "models": preset["models"], "key_url": preset["key_url"],
+                             "suggestions": suggestions[:400], "sdk_available": llm().sdk_available(name)}
+        return {
+            "settings": config.public_settings(settings),
+            "meta": {
+                "presets": presets, "marker_available": pdf_extractor.marker_available(), "data_dir": str(config.data_dir()),
+                "version": config.VERSION, "host": bound_host, "port": port,
+                "lan_urls": [f"http://{ip}:{port}" for ip in config.lan_addresses()],
+                "lan_active": lan_active, "llm_ready": llm().ready(), "restart_required": settings.lan_enabled != lan_active,
+            },
+        }
+
+    # ── system ────────────────────────────────────────────────────────────
+
+    @app.get("/api/health")
+    async def health(request: Request) -> dict:
+        client = request.client.host if request.client else None
+        remote = client not in LOOPBACK
+        authed = not remote or config.token_valid(config.load_settings(), _token_from(request))
+        return {"ok": True, "version": config.VERSION, "auth_required": remote, "authed": authed}
+
+    @app.post("/api/auth/pin")
+    async def auth_pin(body: PinBody, request: Request) -> dict:
+        client = (request.client.host if request.client else "") or "unknown"
+        fails, locked_until = state["pin_failures"].get(client, (0, 0.0))
+        if time.time() < locked_until:
+            raise HTTPException(429, f"Too many attempts. Try again in {int(locked_until - time.time()) + 1} seconds.")
+        settings = config.load_settings()
+        if body.pin.strip() != settings.lan_pin:
+            fails += 1
+            state["pin_failures"][client] = (fails, time.time() + min(300, 2 ** fails) if fails >= 3 else 0.0)
+            raise HTTPException(401, "Wrong PIN.")
+        state["pin_failures"].pop(client, None)
+        return {"token": config.session_token(settings)}
+
+    @app.post("/api/system/restart")
+    async def restart() -> dict:
+        server = state.get("server")
+        if server is None:
+            raise HTTPException(400, "Restart is only available when ResearchOS was started with its own launcher.")
+        app.state.restart_requested = True
+
+        async def later() -> None:
+            await asyncio.sleep(0.4)  # let this response reach the client first
+            server.should_exit = True
+
+        asyncio.create_task(later())
+        return {"ok": True}
+
+    # ── settings ──────────────────────────────────────────────────────────
+
+    @app.get("/api/settings")
+    async def get_settings() -> dict:
+        return await settings_out()
+
+    @app.put("/api/settings")
+    async def put_settings(partial: dict) -> dict:
+        try:
+            config.update_settings(partial)
+        except ValueError as exc:
+            raise HTTPException(422, f"Invalid settings: {exc}") from exc
+        return await settings_out()
+
+    @app.post("/api/settings/test")
+    async def test_llm(body: TestBody) -> dict:
+        tier = body.tier if body.tier in config.TIERS else "lite"
+        try:
+            return await llm().test(tier)
+        except LLMError as exc:
+            return {"ok": False, "model": llm().model_for(tier), "latency_ms": 0, "message": str(exc)}
+
+    # ── workspaces ────────────────────────────────────────────────────────
+
+    @app.get("/api/workspaces")
+    async def list_workspaces() -> list[dict]:
+        return [summary_out(r) for r in db().list_workspaces()]
+
+    @app.post("/api/workspaces")
+    async def create_workspace(body: WorkspaceCreate) -> dict:
+        query = re.sub(r"\s+", " ", body.query).strip()
+        cfg = WorkspaceConfig.model_validate(body.config or {})
+        name = (body.name or "").strip() or (query if len(query) <= 60 else query[:57].rsplit(" ", 1)[0] + "…")
+        wid = db().create_workspace(name, query, body.description.strip(), cfg.model_dump())
+        return workspace_out(wid)
+
+    @app.get("/api/workspaces/{wid}")
+    async def get_workspace(wid: str) -> dict:
+        return workspace_out(wid)
+
+    @app.patch("/api/workspaces/{wid}")
+    async def patch_workspace(wid: str, body: WorkspacePatch) -> dict:
+        ws = ws_or_404(wid)
+        fields: dict[str, Any] = {}
+        if body.name is not None and body.name.strip():
+            fields["name"] = body.name.strip()[:120]
+        if body.description is not None:
+            fields["description"] = body.description.strip()
+        if body.config is not None:
+            fields["config"] = WorkspaceConfig.model_validate({**(ws["config"] or {}), **body.config}).model_dump()
+        db().update_workspace(wid, **fields)
+        return workspace_out(wid)
+
+    @app.delete("/api/workspaces/{wid}", status_code=204)
+    async def delete_workspace(wid: str) -> Response:
+        ws_or_404(wid)
+        jobs().cancel(wid)
+        db().delete_workspace(wid)
+        return Response(status_code=204)
+
+    @app.post("/api/workspaces/{wid}/delta/dismiss")
+    async def dismiss_delta(wid: str) -> dict:
+        ws = ws_or_404(wid)
+        if ws["delta"]:
+            db().update_workspace(wid, delta={**ws["delta"], "dismissed": True})
+        return workspace_out(wid)
+
+    # ── jobs & events ─────────────────────────────────────────────────────
+
+    @app.post("/api/workspaces/{wid}/jobs")
+    async def start_job(wid: str, body: JobBody) -> dict:
+        ws_or_404(wid)
+        if body.kind not in pipeline.HANDLERS:
+            raise HTTPException(422, f"Unknown job kind: {body.kind}")
+        return jobs().start(wid, body.kind, body.options).model_dump()
+
+    @app.post("/api/workspaces/{wid}/jobs/cancel")
+    async def cancel_job(wid: str) -> dict:
+        return {"ok": jobs().cancel(wid)}
+
+    @app.get("/api/workspaces/{wid}/events")
+    async def get_events(wid: str, limit: int = 300) -> list[dict]:
+        ws_or_404(wid)
+        return db().events(wid, max(1, min(1000, limit)))
+
+    @app.websocket("/ws/workspaces/{wid}")
+    async def workspace_socket(websocket: WebSocket, wid: str) -> None:
+        client = websocket.client.host if websocket.client else None
+        ok, _, _ = _authorised(client, websocket.headers.get("host"), websocket.query_params.get("token", ""))
+        if not ok or not db().get_workspace(wid):
+            await websocket.close(code=4401 if not ok else 4404)
+            return
+        await websocket.accept()
+        hub: Hub = app.state.hub
+        queue = hub.subscribe(wid)
+        job = jobs().info(wid)
+        if job:
+            await websocket.send_json({"type": "progress", "job": job.model_dump()})
+        await websocket.send_json({"type": "cost", "total_usd": db().workspace_cost(wid)})
+
+        async def pump() -> None:
+            while True:
+                await websocket.send_json(await queue.get())
+
+        async def watch() -> None:
+            while True:
+                await websocket.receive_text()  # raises on disconnect
+
+        tasks = [asyncio.create_task(pump()), asyncio.create_task(watch())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            hub.unsubscribe(wid, queue)
+
+    # ── graph & papers ────────────────────────────────────────────────────
+
+    @app.get("/api/workspaces/{wid}/graph")
+    async def get_graph(wid: str) -> dict:
+        ws = ws_or_404(wid)
+        papers = db().workspace_papers(wid)
+        visible = {p["id"] for p in papers}
+        edges = [e for e in db().edges(wid) if e["src"] in visible and e["dst"] in visible]
+        counts = stance_counts(edges)
+        rows = set(db().matrix_rows(wid))
+        return {
+            "nodes": [node_out(p, counts, rows) for p in papers],
+            "edges": [{"id": f"{e['src']}>{e['dst']}", "source": e["src"], "target": e["dst"], "stance": e["stance"],
+                       "confidence": e["confidence"], "is_new": bool(e["is_new"])} for e in edges],
+            "clusters": clusters_out(wid, visible),
+            "updated_at": ws["updated_at"],
+        }
+
+    @app.get("/api/workspaces/{wid}/papers/{pid}")
+    async def get_paper(wid: str, pid: str) -> dict:
+        ws_or_404(wid)
+        return paper_out(wid, pid)
+
+    @app.patch("/api/workspaces/{wid}/papers/{pid}")
+    async def patch_paper(wid: str, pid: str, body: PaperPatch) -> dict:
+        ws_or_404(wid)
+        fields = {k: (int(v) if isinstance(v, bool) else v) for k, v in body.model_dump(exclude_none=True).items()}
+        db().set_wp(wid, pid, **fields)
+        db().touch_workspace(wid)
+        if body.hidden is not None:
+            app.state.hub.publish(wid, {"type": "graph_updated"})
+        return paper_out(wid, pid)
+
+    @app.post("/api/workspaces/{wid}/papers")
+    async def add_paper(wid: str, body: AddPaperBody) -> dict:
+        ws_or_404(wid)
+        if jobs().info(wid):
+            raise HTTPException(409, "A job is running in this workspace. Add the paper when it finishes.")
+        sources = Sources()
+        try:
+            try:
+                rec: PaperRecord | None = await sources.resolve(body.identifier)
+            except SourceUnavailable as exc:
+                raise HTTPException(503, str(exc)) from exc
+            if rec is None:
+                raise HTTPException(404, "No paper found for that DOI, arXiv ID or title.")
+            pid = db().upsert_paper(rec)
+            db().add_to_workspace(wid, pid, "manual", "manual", False, "added manually")
+            db().set_wp(wid, pid, hidden=0)
+            ctx = adhoc_context(wid, sources)
+            graph_auditor.rebuild_edges(ctx, mark_new=False)
+            await graph_auditor.compute_structure(ctx, incremental=True)
+            db().export_graphml(wid)
+        finally:
+            await sources.aclose()
+        app.state.hub.publish(wid, {"type": "graph_updated"})
+        return paper_out(wid, pid)
+
+    @app.post("/api/workspaces/{wid}/papers/{pid}/pdf")
+    async def upload_pdf(wid: str, pid: str, file: UploadFile = File(...)) -> dict:
+        ws_or_404(wid)
+        if not db().workspace_paper(wid, pid):
+            raise HTTPException(404, "Paper not found in this workspace.")
+        data = await file.read(pdf_extractor.MAX_PDF_BYTES + 1)
+        if len(data) > pdf_extractor.MAX_PDF_BYTES:
+            raise HTTPException(413, "PDF is larger than 45 MB.")
+        if not data[:1024].lstrip().startswith(b"%PDF"):
+            raise HTTPException(415, "That file is not a PDF.")
+        path = config.pdf_dir() / f"{pid}.pdf"
+        path.write_bytes(data)
+        if not await pdf_extractor.index_pdf(db(), pid, path, config.load_settings().pdf_parser):
+            raise HTTPException(422, "No text could be extracted from this PDF (it may be a scanned image).")
+        app.state.hub.publish(wid, {"type": "graph_updated"})
+        return paper_out(wid, pid)
+
+    # ── matrix ────────────────────────────────────────────────────────────
+
+    def matrix_out(wid: str) -> dict:
+        ws = ws_or_404(wid)
+        papers = db().workspace_papers(wid)
+        rows = db().matrix_rows(wid)
+        out = [matrix_row_out(p, rows[p["id"]]) for p in papers if p["id"] in rows]
+        out.sort(key=lambda r: (r["cluster"] if r["cluster"] is not None else 999, -(r["year"] or 0), r["title"]))
+        return {
+            "rows": out,
+            "custom_columns": WorkspaceConfig.model_validate(ws["config"] or {}).model_dump()["custom_columns"],
+            "clusters": clusters_out(wid, {p["id"] for p in papers}),
+            "missing": sum(1 for p in papers if p["id"] not in rows),
+        }
+
+    @app.get("/api/workspaces/{wid}/matrix")
+    async def get_matrix(wid: str) -> dict:
+        return matrix_out(wid)
+
+    @app.put("/api/workspaces/{wid}/matrix/columns")
+    async def put_columns(wid: str, body: ColumnsBody) -> dict:
+        ws = ws_or_404(wid)
+        seen: set[str] = set()
+        columns = []
+        for col in body.columns[:12]:
+            key = re.sub(r"[^a-z0-9]+", "_", (col.key or col.label).lower()).strip("_")[:40] or new_id("col")
+            if key in seen or not col.question.strip():
+                continue
+            seen.add(key)
+            columns.append({"key": key, "label": col.label.strip()[:60] or key, "question": col.question.strip()[:400]})
+        cfg = WorkspaceConfig.model_validate({**(ws["config"] or {}), "custom_columns": columns})
+        db().update_workspace(wid, config=cfg.model_dump())
+        return matrix_out(wid)
+
+    # ── chat ──────────────────────────────────────────────────────────────
+
+    @app.get("/api/workspaces/{wid}/chat")
+    async def get_chat(wid: str) -> list[dict]:
+        ws_or_404(wid)
+        return db().chat_messages(wid)
+
+    @app.delete("/api/workspaces/{wid}/chat", status_code=204)
+    async def clear_chat(wid: str) -> Response:
+        ws_or_404(wid)
+        db().clear_chat(wid)
+        return Response(status_code=204)
+
+    @app.post("/api/workspaces/{wid}/chat")
+    async def post_chat(wid: str, body: ChatBody) -> StreamingResponse:
+        ws_or_404(wid)
+        if not llm().ready():
+            raise HTTPException(400, "Chat needs an LLM API key. Add one in Settings.")
+
+        async def events():
+            try:
+                async for event in synthesis_agents.chat_stream(llm(), db(), wid, body.message.strip(), body.scope):
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            except Exception as exc:  # the response has started; report in-band
+                traceback.print_exc()
+                yield f"data: {json.dumps({'type': 'error', 'message': f'{type(exc).__name__}: {exc}'})}\n\n"
+            app.state.hub.publish(wid, {"type": "cost", "total_usd": db().workspace_cost(wid)})
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+    # ── ideas ─────────────────────────────────────────────────────────────
+
+    @app.get("/api/workspaces/{wid}/gaps")
+    async def get_gaps(wid: str) -> list[dict]:
+        ws_or_404(wid)
+        return db().gaps(wid)
+
+    @app.get("/api/workspaces/{wid}/frontier")
+    async def get_frontier(wid: str) -> dict:
+        ws_or_404(wid)
+        return {"subproblems": db().subproblems(wid), "updated_at": db().subproblems_updated_at(wid)}
+
+    @app.patch("/api/workspaces/{wid}/gaps/{gid}")
+    async def patch_gap(wid: str, gid: str, body: GapPatch) -> dict:
+        if body.status not in ("new", "saved", "dismissed"):
+            raise HTTPException(422, "status must be new, saved or dismissed")
+        if not db().get_gap(wid, gid):
+            raise HTTPException(404, "Gap not found.")
+        db().set_gap_status(wid, gid, body.status)
+        return db().get_gap(wid, gid)  # type: ignore[return-value]
+
+    @app.get("/api/workspaces/{wid}/critiques")
+    async def get_critiques(wid: str) -> list[dict]:
+        ws_or_404(wid)
+        return db().critiques(wid)
+
+    @app.delete("/api/workspaces/{wid}/critiques/{cid}", status_code=204)
+    async def delete_critique(wid: str, cid: str) -> Response:
+        db().delete_critique(wid, cid)
+        return Response(status_code=204)
+
+    # ── costs & exports ───────────────────────────────────────────────────
+
+    @app.get("/api/workspaces/{wid}/costs")
+    async def get_costs(wid: str) -> dict:
+        ws_or_404(wid)
+        return db().cost_summary(wid)
+
+    @app.get("/api/workspaces/{wid}/export/{fmt}")
+    async def export(wid: str, fmt: str) -> Response:
+        ws = ws_or_404(wid)
+        slug = re.sub(r"[^a-z0-9]+", "-", ws["name"].lower()).strip("-")[:50] or "workspace"
+        if fmt == "graphml":
+            return FileResponse(db().export_graphml(wid), media_type="application/graphml+xml", filename=f"{slug}.graphml")
+        papers = db().workspace_papers(wid)
+        if fmt == "bibtex":
+            return PlainTextResponse(
+                "\n\n".join(_bibtex(p) for p in papers), media_type="application/x-bibtex",
+                headers={"Content-Disposition": f'attachment; filename="{slug}.bib"'},
+            )
+        if fmt == "json":
+            payload = {"workspace": workspace_out(wid), "graph": await get_graph(wid), "matrix": matrix_out(wid), "gaps": db().gaps(wid)}
+            return JSONResponse(payload, headers={"Content-Disposition": f'attachment; filename="{slug}.json"'})
+        raise HTTPException(404, "Unknown export format.")
+
+    # ── static frontend (SPA) ─────────────────────────────────────────────
+
+    dist = frontend_dir()
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def spa(path: str) -> Response:
+        if path.startswith(("api/", "ws/")):
+            raise HTTPException(404, "Not found.")
+        if dist is None:
+            return PlainTextResponse(
+                "ResearchOS backend is running, but the frontend has not been built.\n"
+                "Run `npm install && npm run build` in frontend/, or `npm run dev` and open http://localhost:5173.",
+                status_code=200,
+            )
+        target = (dist / path).resolve()
+        if path and target.is_file() and dist.resolve() in target.parents:
+            # The service worker and manifest must never be served stale.
+            fresh = target.name in ("sw.js", "registerSW.js", "manifest.webmanifest") or target.name.startswith("workbox-")
+            return FileResponse(target, headers={"Cache-Control": "no-cache"} if fresh else None)
+        return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
+
+    app.state.internal = state
+    return app
+
+
+def _bibtex(p: dict) -> str:
+    first = (p["authors"][0].split()[-1] if p["authors"] and p["authors"][0].split() else "anon").lower()
+    word = next((w for w in re.findall(r"[a-z]+", (p["title"] or "").lower()) if len(w) > 3), "paper")
+    key = re.sub(r"[^a-z0-9]", "", f"{first}{p['year'] or ''}{word}")
+    esc = lambda s: (s or "").replace("{", "\\{").replace("}", "\\}")  # noqa: E731
+    is_preprint = (p["venue"] or "").lower() in ("", "arxiv") or "arxiv" in (p["venue"] or "").lower()
+    fields = [("title", "{" + esc(p["title"]) + "}"), ("author", esc(" and ".join(p["authors"]))), ("year", str(p["year"] or ""))]
+    if is_preprint and p["arxiv_id"]:
+        fields += [("eprint", p["arxiv_id"]), ("archivePrefix", "arXiv")]
+    elif p["venue"]:
+        fields.append(("journal", esc(p["venue"])))
+    if p["doi"]:
+        fields.append(("doi", p["doi"]))
+    if p["url"]:
+        fields.append(("url", p["url"]))
+    body = ",\n".join(f"  {k} = {{{v}}}" for k, v in fields if v)
+    return f"@{'misc' if is_preprint else 'article'}{{{key},\n{body}\n}}"
+
+
+# ───────────────────────────── Server loop ─────────────────────────────
+
+
+def serve(port: int | None = None, on_ready: Callable[[str], None] | None = None) -> None:
+    """Run the server; re-create it whenever a restart is requested (to apply the LAN toggle)."""
+    port = port or int(os.environ.get("RESEARCHOS_PORT", config.DEFAULT_PORT))
+    announced = False
+    while True:
+        settings = config.load_settings()
+        host = "0.0.0.0" if settings.lan_enabled else "127.0.0.1"
+        app = create_app(bound_host=host, port=port)
+        server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning", ws_ping_interval=20, ws_ping_timeout=30))
+        app.state.internal["server"] = server
+        url = f"http://127.0.0.1:{port}"
+        print(f"ResearchOS {config.VERSION} listening on {host}:{port}  →  {url}", flush=True)
+        if settings.lan_enabled:
+            for ip in config.lan_addresses():
+                print(f"  iPad / LAN: http://{ip}:{port}   (PIN in Settings → iPad access)", flush=True)
+        if on_ready and not announced:
+            announced = True
+
+            original_startup = server.startup
+
+            async def startup(sockets=None, _orig=original_startup):  # announce once the socket is listening
+                await _orig(sockets=sockets)
+                on_ready(url)
+
+            server.startup = startup  # type: ignore[method-assign]
+        server.run()
+        if not app.state.restart_requested:
+            break
+
+
+if __name__ == "__main__":
+    serve()

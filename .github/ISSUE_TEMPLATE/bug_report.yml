@@ -1,0 +1,34 @@
+name: Bug report
+description: Something does not work as described
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Live log
+      description: Open the live log (terminal icon, top right), copy the relevant lines and paste them here. Remove anything private first.
+      render: text
+  - type: dropdown
+    id: os
+    attributes:
+      label: Platform
+      options: [macOS (Apple Silicon), macOS (Intel), Windows, Linux (from source), iPad (as a client)]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ResearchOS version
+      description: Shown at the bottom of Settings.
+  - type: input
+    id: provider
+    attributes:
+      label: AI provider and models
+      description: For example "OpenRouter, anthropic/claude-sonnet-5.5 as workhorse". Never paste an API key.

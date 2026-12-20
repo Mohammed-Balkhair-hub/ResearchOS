@@ -1,0 +1,390 @@
+@import 'katex/dist/katex.min.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ───────── Theme tokens (RGB triplets so Tailwind can apply alpha) ───────── */
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  --c-canvas: 247 249 251; /* #F7F9FB */
+  --c-surface: 255 255 255; /* #FFFFFF */
+  --c-surface-alt: 238 243 247; /* #EEF3F7 */
+  --c-sidebar: 25 79 107; /* #194F6B */
+  --c-sidebar-text: 255 255 255;
+  --c-sidebar-muted: 180 204 217;
+  --c-sidebar-active-bg: 255 255 255 / 0.12;
+  --c-sidebar-active-border: 255 255 255 / 0;
+  --c-ink: 16 42 58; /* #102A3A */
+  --c-ink-2: 74 101 117; /* #4A6575 */
+  --c-ink-3: 112 135 150;
+  --c-line: 220 228 236; /* #DCE4EC */
+  --c-link: 25 79 107;
+  --c-focus: 25 79 107;
+  --sat: env(safe-area-inset-top, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --c-canvas: 11 22 30; /* #0B161E */
+  --c-surface: 17 34 46; /* #11222E */
+  --c-surface-alt: 23 44 58; /* #172C3A */
+  --c-sidebar: 8 17 24; /* #081118 */
+  --c-sidebar-text: 237 243 247;
+  --c-sidebar-muted: 126 153 170;
+  --c-sidebar-active-bg: 25 79 107 / 0.35;
+  --c-sidebar-active-border: 25 79 107 / 1; /* #194F6B */
+  --c-ink: 237 243 247; /* #EDF3F7 */
+  --c-ink-2: 150 176 192; /* #96B0C0 */
+  --c-ink-3: 116 143 160;
+  --c-line: 30 56 74; /* #1E384A */
+  --c-link: 95 180 218;
+  --c-focus: 240 144 33;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  html {
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply bg-canvas font-sans text-ink antialiased;
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.5;
+    overscroll-behavior: none;
+    /* The shell never scrolls; panes inside it do. Stops iOS rubber-banding the whole app. */
+    overflow: hidden;
+  }
+  *:focus-visible {
+    outline: 2px solid rgb(var(--c-focus));
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  ::selection {
+    background: rgb(240 144 33 / 0.35);
+  }
+  button,
+  [role='button'],
+  a,
+  summary,
+  label,
+  select {
+    touch-action: manipulation;
+  }
+  input,
+  textarea,
+  select {
+    font: inherit;
+  }
+  /* iOS zooms the page when focusing inputs smaller than 16px. */
+  @media (pointer: coarse) {
+    input,
+    textarea,
+    select {
+      font-size: 16px !important;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer components {
+  .app-shell {
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  .scroll-y {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--c-ink-3) / 0.45) transparent;
+  }
+  .scroll-x {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+  }
+  .scroll-both {
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--c-ink-3) / 0.45) transparent;
+  }
+
+  /* Buttons — 36px with a mouse, 44px on touch screens / Apple Pencil. */
+  .btn {
+    @apply inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3.5 text-[13px] font-semibold transition-colors;
+    min-height: 36px;
+  }
+  .btn:disabled {
+    @apply cursor-not-allowed opacity-50;
+  }
+  .btn-primary {
+    @apply bg-brand text-white hover:bg-brand-hover;
+  }
+  [data-theme='dark'] .btn-primary {
+    @apply bg-brand-hover hover:bg-brand;
+  }
+  .btn-accent {
+    @apply bg-accent text-accent-ink hover:bg-accent-hover;
+  }
+  .btn-ghost {
+    @apply text-ink-2 hover:bg-surface-alt hover:text-ink;
+  }
+  .btn-outline {
+    @apply border border-line bg-surface text-ink hover:bg-surface-alt;
+  }
+  .btn-danger {
+    @apply border border-coral/50 text-coral hover:bg-coral/10;
+  }
+  .icon-btn {
+    @apply inline-flex shrink-0 select-none items-center justify-center rounded-lg text-ink-2 transition-colors hover:bg-surface-alt hover:text-ink;
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .icon-btn:disabled {
+    @apply cursor-not-allowed opacity-40;
+  }
+  /* Compact variant for dense chrome; still a full 44px target on touch screens. */
+  .icon-btn-sm {
+    min-width: 32px;
+    min-height: 32px;
+  }
+
+  .field {
+    @apply w-full rounded-lg border border-line bg-surface px-3 text-[13px] text-ink placeholder:text-ink-3;
+    min-height: 36px;
+  }
+  .field:focus {
+    outline: 2px solid rgb(var(--c-focus));
+    outline-offset: 0;
+    border-color: transparent;
+  }
+  textarea.field {
+    @apply py-2 leading-relaxed;
+  }
+  .field-label {
+    @apply mb-1 block text-xs font-semibold text-ink-2;
+  }
+
+  .chip {
+    @apply inline-flex select-none items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-surface px-2.5 text-xs font-medium text-ink-2 transition-colors;
+    min-height: 28px;
+  }
+  button.chip:hover {
+    @apply bg-surface-alt text-ink;
+  }
+  .chip-on {
+    @apply border-brand bg-brand text-white;
+  }
+  [data-theme='dark'] .chip-on {
+    @apply border-brand-hover bg-brand-hover;
+  }
+  button.chip-on:hover {
+    @apply bg-brand-hover text-white;
+  }
+
+  .badge {
+    @apply inline-flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-semibold leading-4;
+  }
+
+  .card {
+    @apply rounded-xl border border-line bg-surface shadow-card;
+  }
+
+  .section-title {
+    @apply text-[11px] font-bold uppercase tracking-wider text-ink-3;
+  }
+
+  @media (pointer: coarse) {
+    .btn,
+    .field,
+    .icon-btn {
+      min-height: 44px;
+    }
+    .icon-btn,
+    .icon-btn-sm {
+      min-width: 44px;
+    }
+    .chip {
+      min-height: 36px;
+      @apply px-3;
+    }
+    /* Chips are short; extend the hit area to 44px without changing the visual size. */
+    button.chip {
+      position: relative;
+    }
+    button.chip::after {
+      content: '';
+      position: absolute;
+      inset: -4px 0;
+    }
+    .tap-row {
+      min-height: 44px;
+    }
+  }
+
+  /* Sidebar navigation */
+  .nav-item {
+    @apply relative flex w-full items-center gap-3 rounded-lg border border-transparent px-3 text-left text-[13px] font-medium text-sidebar-muted transition-colors;
+    min-height: 40px;
+  }
+  .nav-item:hover {
+    @apply text-sidebar-text;
+    background: rgb(255 255 255 / 0.07);
+  }
+  .nav-item:focus-visible {
+    outline-color: #f09021;
+  }
+  .nav-item-active {
+    @apply text-sidebar-text;
+    background: rgb(var(--c-sidebar-active-bg));
+    border-color: rgb(var(--c-sidebar-active-border));
+  }
+  .nav-item-active::before {
+    content: '';
+    position: absolute;
+    left: -1px;
+    top: 8px;
+    bottom: 8px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: #f09021;
+  }
+  @media (pointer: coarse) {
+    .nav-item {
+      min-height: 44px;
+    }
+  }
+
+  /* Rendered Markdown (chat answers, reports) */
+  .md {
+    @apply break-words text-[14px] leading-relaxed text-ink;
+  }
+  .md > :first-child {
+    margin-top: 0;
+  }
+  .md > :last-child {
+    margin-bottom: 0;
+  }
+  .md p,
+  .md ul,
+  .md ol,
+  .md pre,
+  .md table,
+  .md blockquote {
+    @apply my-2.5;
+  }
+  .md h1,
+  .md h2,
+  .md h3,
+  .md h4 {
+    @apply mb-1.5 mt-4 font-semibold text-ink;
+  }
+  .md h1 {
+    @apply text-lg;
+  }
+  .md h2 {
+    @apply text-base;
+  }
+  .md h3,
+  .md h4 {
+    @apply text-sm;
+  }
+  .md ul {
+    @apply list-disc pl-5;
+  }
+  .md ol {
+    @apply list-decimal pl-5;
+  }
+  .md li {
+    @apply my-1;
+  }
+  .md a {
+    @apply text-link underline decoration-link/40 underline-offset-2;
+  }
+  .md code {
+    @apply rounded bg-surface-alt px-1 py-0.5 font-mono text-[12.5px];
+  }
+  .md pre {
+    @apply scroll-x rounded-lg border border-line bg-surface-alt p-3;
+  }
+  .md pre code {
+    @apply bg-transparent p-0;
+  }
+  .md blockquote {
+    @apply border-l-[3px] border-line pl-3 text-ink-2;
+  }
+  .md table {
+    @apply block w-full border-collapse text-[13px];
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .md th,
+  .md td {
+    @apply border border-line px-2 py-1 text-left align-top;
+  }
+  .md th {
+    @apply bg-surface-alt font-semibold;
+  }
+  .md hr {
+    @apply my-4 border-line;
+  }
+  .md .katex-display {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    padding: 2px 0;
+  }
+  .md .katex {
+    color: rgb(var(--c-ink));
+    font-size: 1.05em;
+  }
+
+  .line-clamp-2,
+  .line-clamp-3,
+  .line-clamp-4 {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .line-clamp-2 {
+    -webkit-line-clamp: 2;
+  }
+  .line-clamp-3 {
+    -webkit-line-clamp: 3;
+  }
+  .line-clamp-4 {
+    -webkit-line-clamp: 4;
+  }
+}
+
+/* The graph canvas handles its own pan / pinch gestures. */
+.cy-host {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
