@@ -333,6 +333,18 @@ def _citation_notes(ctx: RunContext, listed: list[tuple[str, PaperRecord]], limi
     return "\n".join(lines)
 
 
+def _closest_solved(point: str, solved: list[dict], threshold: float = 0.5) -> dict | None:
+    """A solved aspect worded so much like an open point that the two could be read as contradicting each other."""
+    words = {t for t in query_builder.tokenize(point) if t not in query_builder.STOPWORDS and len(t) > 2}
+    best, best_score = None, threshold
+    for item in solved:
+        other = {t for t in query_builder.tokenize(item["point"]) if t not in query_builder.STOPWORDS and len(t) > 2}
+        score = len(words & other) / max(1, min(len(words), len(other)))
+        if score >= best_score:
+            best, best_score = item, score
+    return best
+
+
 def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
 
@@ -376,7 +388,8 @@ async def assess(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]]
                 f"marked “abstract only”, the abstract is all you have.\n\n{evidence}\n\n"
                 + (f"How these papers judge each other, from the sentences in which one cites another:\n{notes}\n\n" if notes else "")
                 + "Assess the state of this sub-problem from this evidence only.\n"
-                "- solved: aspects where the listed work reports convincing results; name the aspect, not the paper.\n"
+                "- solved: aspects where the listed work reports convincing results; name the aspect, not the paper, and say in which "
+                "regime it is solved (offline or streaming, which data, which scale), so that it cannot be read as covering more.\n"
                 f"- open: at most {MAX_OPEN} aspects that are still open AFTER the newest listed work. What counts, strongest first:\n"
                 "    limitation — a paper says it about ITS OWN method, or reports a failure case of its own method;\n"
                 "    future_work — authors name it as left for later;\n"
@@ -391,13 +404,14 @@ async def assess(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]]
                 "  · Be specific (a condition, a scale, a data regime, a guarantee), never generic ('more evaluation').\n"
                 "  · A point must be about this sub-problem within the field. Skip what only concerns another field. A paper that "
                 "applies the field's methods to one narrow domain (one medical procedure, one device) speaks for that domain only.\n"
-                "  · scope 'field': a problem for the sub-field as a whole, because at least two listed papers show it or none of the "
-                "listed approaches handles it. scope 'specific': a consequence of ONE paper's own design or of one application "
-                "domain, which the other listed approaches may well not share. Most single-paper limitations are 'specific'. "
-                "List field-level points first and include a specific one only when it matters beyond its paper.\n"
-                "  · also_in: numbers of OTHER listed papers whose evidence shows or states the same problem.\n"
-                "  · n is the paper whose text supports the point (0 for assumption / tradeoff / unexplored points that rest on "
-                "the whole set), and quote copies its supporting words exactly.\n"
+                "  · n is the paper whose own text states the point, and quote copies those words exactly.\n"
+                "  · also: OTHER listed papers whose own text states or shows the same problem, each with its words copied exactly. "
+                "Do not list a paper because its topic is similar: without its words it does not count.\n"
+                "  · If no paper's text states the point and you list it because none of the listed papers does it, set n to 0, leave "
+                "quote empty, use basis assumption, tradeoff or unexplored, and word it as an absence ('No listed paper ...'). "
+                "Never word such a point as a limitation that someone reported.\n"
+                "  · solved_k and differs: for each open point, find the closest aspect in your own solved list and say what the open "
+                "point needs that it does not deliver. If you cannot name a difference, the point is not open: leave it out.\n"
                 "  · check_queries are what you would type to find a paper that has ALREADY solved the point.\n"
                 "- crowded: true if many of these papers are near-identical incremental variants.\n"
                 "Cite the supporting paper number for each solved point where one exists.",
@@ -415,33 +429,53 @@ async def assess(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]]
                 return _as_prior(ctx, *listed[n - 1], in_map) if 1 <= n <= len(listed) else None
 
             sub["summary"] = result.summary.strip()
-            sub["solved"] = [{"point": p.point.strip(), "paper": ref(p.n)} for p in result.solved if p.point.strip()][:6]
+            solved_at: dict[int, dict] = {}  # position in the model's own list → the stored solved point
+            for k, p in enumerate(result.solved, start=1):
+                if p.point.strip() and len(sub["solved"]) < 6:
+                    solved_at[k] = {"point": p.point.strip(), "paper": ref(p.n), "paper_id": listed[p.n - 1][0] if 1 <= p.n <= len(listed) else None}
+                    sub["solved"].append(solved_at[k])
+
+            def stated(n: int, quote: str) -> tuple[str, str] | None:
+                """(the quote, where it was read) when paper n's own text really contains those words."""
+                quote = re.sub(r"\s+", " ", quote).strip().strip("\"“”")
+                if not quote or not 1 <= n <= len(listed):
+                    return None
+                if _quote_found(quote, meta[n - 1]["fulltext"]):
+                    return quote[:320], "fulltext"
+                return (quote[:320], "abstract") if _quote_found(quote, meta[n - 1]["abstract"]) else None
+
             for p in result.open:
                 if not p.point.strip() or len(sub["open"]) >= MAX_OPEN:
                     continue
-                source = meta[p.n - 1] if 1 <= p.n <= len(listed) else None
-                also = [n for n in dict.fromkeys(p.also_in) if 1 <= n <= len(listed) and n != p.n][:3]
-                # A problem two papers show is the field's; one that rests on the whole set is too.
-                scope = "field" if also or not source or p.scope == "field" else "specific"
-                quote = re.sub(r"\s+", " ", p.quote).strip().strip("\"“”")
-                grounded = "set"  # rests on the whole set of papers
-                if source:
-                    if quote and _quote_found(quote, source["fulltext"]):
-                        grounded = "fulltext"
-                    elif quote and _quote_found(quote, source["abstract"]):
-                        grounded = "abstract"
-                    else:  # the model's wording, not the paper's: keep the point, drop the unverifiable quote
-                        quote, grounded = "", "fulltext" if source["fulltext"] else "abstract"
-                else:
-                    quote = ""
+                # Who says so? Only papers whose own words were found in their text count.
+                voices: list[tuple[int, str, str]] = []
+                for n, quote in [(p.n, p.quote), *((a.n, a.quote) for a in p.also)]:
+                    found = stated(n, quote)
+                    if found and all(n != v[0] for v in voices) and len(voices) < 4:
+                        voices.append((n, *found))
+                basis = p.basis
+                if voices:
+                    n, quote, grounded = voices[0]
+                    support = "corroborated" if len(voices) > 1 else "single"
+                else:  # nobody states it: the model did not find it in the papers it read
+                    n, quote, grounded, support = 0, "", "set", "inferred"
+                    basis = basis if basis in ("assumption", "tradeoff", "unexplored") else "unexplored"
+                near = solved_at.get(p.solved_k) or _closest_solved(p.point, sub["solved"])
+                pointed_at = ref(p.n) if not voices and 1 <= p.n <= len(listed) else None
                 sub["open"].append({
-                    "point": p.point.strip(), "paper": ref(p.n), "basis": p.basis, "quote": quote[:320], "grounded": grounded,
-                    "scope": scope, "also_in": [ref(n) for n in also],
+                    "point": p.point.strip(), "paper": ref(n), "basis": basis, "quote": quote, "grounded": grounded,
+                    "support": support, "scope": "specific" if support == "single" else "field",
+                    "also_in": [{**ref(m), "quote": q} for m, q, _ in voices[1:]],
+                    # The model named a paper, but the words it quoted are not in that paper's text.
+                    "unverified_source": pointed_at,
+                    "near_solved": {"point": near["point"], "paper": near["paper"],
+                                    "differs": p.differs.strip() if near is solved_at.get(p.solved_k) else ""} if near else None,
                     "queries": [" ".join(query_builder.tokenize(q)[:7]) for q in p.check_queries if q.strip()][:2],
-                    "paper_id": listed[p.n - 1][0] if source else None,
+                    "paper_id": listed[n - 1][0] if voices else None,
                     "check": {"status": "unchecked", "screened": 0, "note": "", "closest": [], "thin": False},
                 })
-            sub["open"].sort(key=lambda pt: pt["scope"] != "field")  # stable: field-level gaps first
+            # Strongest evidence first: said by several papers, said by one, said by none.
+            sub["open"].sort(key=lambda pt: ("corroborated", "single", "inferred").index(pt["support"]))
             crowded = result.crowded
     sub["crowded"] = crowded
     sub["key_papers"] = [_as_prior(ctx, pid, rec, in_map) for pid, rec in pool[:6]]
@@ -460,8 +494,8 @@ def score(sub: dict, pool: list[tuple[str, PaperRecord]]) -> None:
     else:
         profile = maturity_profile(sub["total_papers"], {int(y): c for y, c in sub["by_year"].items()}, sub["surveys"], sub["crowded"])
     sub.update(profile)
-    # One method's own limitation says less about where the field is open than a gap the field shares.
-    openness = sum(1.0 if pt.get("scope", "field") == "field" else 0.5 for pt in sub["open"])
+    # A gap several papers state says more about where the field is open than one paper's remark or an inference.
+    openness = sum(1.0 if pt.get("support") == "corroborated" else 0.5 for pt in sub["open"])
     sub["frontier_score"] = frontier_score(profile, openness, sub["total_papers"] if sub["total_papers"] is not None else len(pool))
     if sub["total_papers"] is None:
         sub["frontier_score"] = round(sub["frontier_score"] * 0.85, 3)  # an estimate deserves less confidence than a measurement
@@ -536,6 +570,16 @@ async def verify_point(ctx: RunContext, sub: dict, pt: dict, pool: list[tuple[st
     check = pt["check"]
     check["queries"] = list(queries)
     solved_by = None
+    pool_records = dict(pool)
+    # Papers behind the solved aspects that read most like this point (paper id → the aspect it is credited with).
+    words = set(query_builder.tokenize(pt["point"])) - query_builder.STOPWORDS
+    near = (pt.get("near_solved") or {}).get("point")
+    ranked_solved = sorted((item for item in sub["solved"] if item.get("paper_id")),
+                           key=lambda item: (item["point"] != near, -len(words & set(query_builder.tokenize(item["point"])))))
+    claimed: dict[str, str] = {}
+    for item in ranked_solved:
+        if len(claimed) < 3:
+            claimed.setdefault(item["paper_id"], item["point"])
     external = 0  # candidates that came from a search, as opposed to papers the scan already had
     specific = pt.get("scope") == "specific"
     for round_no in (1, 2):
@@ -548,7 +592,11 @@ async def verify_point(ctx: RunContext, sub: dict, pt: dict, pool: list[tuple[st
             for pid, rec in local:
                 found.setdefault(pid, rec)
         fresh = [(pid, rec) for pid, rec in found.items() if pid not in screened and pid != source_id]
-        listed = _rank_by_similarity(f"{pt['point']} {' '.join(queries)}", fresh, 14)
+        # The scan's own "already solved" list is the first thing an open point must survive.
+        first = [(pid, pool_records[pid]) for pid in claimed if pid in pool_records and pid not in screened and pid != source_id] if round_no == 1 else []
+        rest = [item for item in fresh if item[0] not in {pid for pid, _ in first}]
+        listed = first + _rank_by_similarity(f"{pt['point']} {' '.join(queries)}", rest, 14 - len(first))
+        solved_note = "".join(f"- result {i + 1} is credited with: {claimed[pid]}\n" for i, (pid, _) in enumerate(first))
         if not listed:
             if round_no == 1:
                 check.update(status="unchecked", note="The search returned nothing to check this against.")
@@ -559,7 +607,11 @@ async def verify_point(ctx: RunContext, sub: dict, pt: dict, pool: list[tuple[st
             "workhorse", LLMPointCheck,
             f"Claimed open problem in the sub-field “{sub['name']}”:\n<claim>{pt['point']}</claim>\nWhere the claim comes from: {origin}.\n\n"
             f"Results of a search for work that already does this (numbered):\n{_listing(listed, 620)}\n\n"
-            "Decide:\n"
+            + (f"The same analysis lists these aspects of the sub-field as ALREADY SOLVED. Check the claim against them first:\n{solved_note}"
+               "If one of them covers the claim, the verdict is 'addressed'. If it covers the claim only in another regime (offline but "
+               "not streaming, one dataset but not another), list it in findings as 'partial' and say in its note exactly which regime "
+               "is solved and which is not.\n\n" if solved_note else "")
+            + "Decide:\n"
             "- 'addressed' if a result does what the claim says is not done (give its number in solver_n);\n"
             "- 'partially_addressed' if results cover part of it; then rewrite the claim in residual so that it covers only "
             "what is still not done, keeping it specific;\n"
@@ -593,6 +645,10 @@ async def verify_point(ctx: RunContext, sub: dict, pt: dict, pool: list[tuple[st
         queries = [followup]
         check["queries"].append(followup)
     check["closest"] = sorted(closest.values(), key=lambda p: p["overlap"] == "")[:3]
+    # What separates the point from the solved aspect next to it, in the checker's words when the assessment gave none.
+    if pt.get("near_solved") and not pt["near_solved"]["differs"]:
+        credited = next((pid for pid, aspect in claimed.items() if aspect == pt["near_solved"]["point"]), None)
+        pt["near_solved"]["differs"] = (closest.get(credited) or {}).get("overlap", "")
     # "Nothing found" means little when little was read, or when no search result came back at all.
     check["thin"] = check["status"] != "unchecked" and not solved_by and (len(screened) < THIN_CHECK or external == 0)
     return solved_by
@@ -631,6 +687,8 @@ async def verify(ctx: RunContext, subs: list[dict], pools: dict[str, list[tuple[
         for pt in s["open"]:
             solved_by = pt.pop("solved_by", None)
             pt.pop("paper_id", None)
+            if pt.get("near_solved") and solved_by and solved_by["title"] == (pt["near_solved"]["paper"] or {}).get("title"):
+                pt["check"]["note"] = pt["check"]["note"] or f"Already listed as solved: {pt['near_solved']['point']}"
             if solved_by:
                 s["ruled_out"].append({"point": pt.get("original") or pt["point"], "paper": pt["paper"], "basis": pt["basis"],
                                        "solved_by": solved_by, "note": pt["check"]["note"]})
@@ -642,6 +700,8 @@ async def verify(ctx: RunContext, subs: list[dict], pools: dict[str, list[tuple[
             stats["narrowed"] += status == "narrowed"
             stats["thin"] += bool(pt["check"].get("thin"))
         s["open"] = kept
+        for item in s["solved"]:
+            item.pop("paper_id", None)
     if out_of_budget:
         ctx.log("The run reached its spending limit before every open point was checked; the unchecked ones are marked.", "warn")
     return stats
@@ -718,9 +778,9 @@ async def run(ctx: RunContext) -> dict:
         size = f"{s['total_papers']:,} papers" if s["total_papers"] is not None else f"size not measurable, {s['pool_size']} papers found"
         growth = f", ×{s['growth']} in two years" if s.get("growth") else ""
         ruled = f", {len(s['ruled_out'])} ruled out" if s["ruled_out"] else ""
-        shared = sum(1 for pt in s["open"] if pt["scope"] == "field")
+        kinds = [sum(1 for pt in s["open"] if pt["support"] == k) for k in ("corroborated", "single", "inferred")]
         ctx.log(f"{'▲ frontier' if s['is_frontier'] else '  settled '} {s['name']}: {s['stage']} ({size}{growth}), "
-                f"{shared} field-level gaps, {len(s['open']) - shared} single-method limits{ruled}")
+                f"{kinds[0]} gaps stated by several papers, {kinds[1]} by one, {kinds[2]} inferred{ruled}")
     if not frontier:
         raise LLMError("No sub-problem kept an open aspect after the check. Extract more matrix rows or widen the map, then scan again.")
 

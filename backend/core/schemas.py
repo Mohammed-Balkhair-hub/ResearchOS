@@ -422,22 +422,34 @@ class LLMPoint(BaseModel):
 OpenBasis = Literal["limitation", "future_work", "assumption", "tradeoff", "unexplored"]
 
 
+class LLMSupport(BaseModel):
+    n: int = Field(description="Number of another listed paper")
+    quote: str = Field(default="", description="The words from that paper's evidence that state or show the same problem, copied exactly, at most 30 words")
+
+
 class LLMOpenPoint(LLMPoint):
     basis: OpenBasis = Field(default="unexplored", description="limitation: a paper says it about its own method or reports a failure case. future_work: authors name it as left for later. assumption: something every listed paper assumes, skips or never measures. tradeoff: separate branches each fix one failure with a different add-on and nothing reconciles them. unexplored: a setting nobody here attempts.")
-    quote: str = Field(default="", description="The words from paper n's evidence that support the point, copied exactly, at most 30 words; empty when n is 0")
-    scope: Literal["field", "specific"] = Field(default="specific", description="field: a problem for the sub-field as a whole (at least two listed papers show it, or no listed approach handles it). specific: a consequence of one paper's own design or of one application domain.")
-    also_in: list[int] = Field(default_factory=list, description="Numbers of OTHER listed papers whose evidence shows or states the same problem")
+    quote: str = Field(default="", description="The words from paper n's evidence that state the problem, copied exactly, at most 30 words; empty when n is 0")
+    also: list[LLMSupport] = Field(default_factory=list, description="OTHER listed papers whose own text states or shows the same problem, each with its words copied exactly")
+    solved_k: int = Field(default=0, description="Position (1, 2, 3 ...) in your own solved list of the solved aspect closest to this point; 0 if none is close")
+    differs: str = Field(default="", description="What this open point needs that the solved aspect solved_k does not deliver: the regime, condition, scale or guarantee. One sentence.")
     check_queries: list[str] = Field(default_factory=list, description="2 keyword queries of 3-6 words that the title or abstract of a paper SOLVING this would match: the first in this sub-field's vocabulary, the second in the vocabulary of a neighbouring field that may have solved the same thing under another name")
 
-    @field_validator("scope", mode="before")
+    @field_validator("also", mode="before")
     @classmethod
-    def _known_scope(cls, v: object) -> str:
-        return "field" if str(v or "").strip().lower().startswith("field") else "specific"
+    def _support_items(cls, v: object) -> list:
+        out = []
+        for item in v if isinstance(v, list) else []:
+            if isinstance(item, dict):
+                out.append(item)
+            elif str(item).strip().isdigit():  # a bare paper number: support without the paper's words counts for nothing later
+                out.append({"n": int(item), "quote": ""})
+        return out
 
-    @field_validator("also_in", mode="before")
+    @field_validator("solved_k", mode="before")
     @classmethod
-    def _numbers_only(cls, v: object) -> list[int]:
-        return [int(x) for x in (v if isinstance(v, list) else []) if str(x).strip().lstrip("-").isdigit()]
+    def _position(cls, v: object) -> int:
+        return int(v) if str(v or "").strip().isdigit() else 0
 
     @field_validator("basis", mode="before")
     @classmethod
@@ -450,7 +462,7 @@ class LLMSubfieldAssessment(BaseModel):
     """State of one sub-problem, judged from its own literature."""
 
     summary: str = Field(description="2 sentences: where this sub-problem stands today")
-    solved: list[LLMPoint] = Field(default_factory=list, description="Aspects that are convincingly handled by existing work")
+    solved: list[LLMPoint] = Field(default_factory=list, description="Aspects that are convincingly handled by existing work, each with the regime in which it is solved")
     open: list[LLMOpenPoint] = Field(default_factory=list, description="Aspects that are still unsolved after the newest listed work, as specific as the evidence allows")
     crowded: bool = Field(default=False, description="True if many groups are publishing near-identical incremental variants")
 

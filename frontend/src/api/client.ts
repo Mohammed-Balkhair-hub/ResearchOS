@@ -367,10 +367,17 @@ export interface SubproblemPoint {
   /** Where the point was read: the paper's full text, only its abstract, or the set of papers as a whole. */
   grounded?: 'fulltext' | 'abstract' | 'set';
   check?: PointCheck;
-  /** field: a gap the sub-field shares · specific: a consequence of one paper's own design or of one application domain. */
+  /** Who states the point, counting only papers whose quoted words were found in their own text.
+   *  corroborated: two or more papers · single: one paper · inferred: none, it is what the analysis did not find. */
+  support?: 'corroborated' | 'single' | 'inferred';
+  /** Scans from 0.2.1: field-level or specific to one method. Superseded by `support`. */
   scope?: 'field' | 'specific';
-  /** Other papers of the sub-problem that show the same problem. */
-  also_in?: PriorWork[];
+  /** Other papers that state the same problem, each with its own words. */
+  also_in?: (PriorWork & { quote?: string })[];
+  /** A paper the model named whose text does not contain the words it quoted. */
+  unverified_source?: PriorWork | null;
+  /** The solved aspect closest to this point, and what the point needs that it does not deliver. */
+  near_solved?: { point: string; paper: PriorWork | null; differs: string } | null;
   /** The wording before the check narrowed it. */
   original?: string;
 }

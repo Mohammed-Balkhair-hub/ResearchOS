@@ -545,13 +545,26 @@ def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
     # Every open point was checked by a search before being shown.
     for s in subs:
         points = {p["point"][:19]: p for p in s["open"]}
-        assert set(points) == {"Stub open aspect A.", "Stub open aspect B.", "Stub open aspect D,"}
+        assert set(points) == {"Stub open aspect A.", "Stub open aspect B.", "Stub open aspect D,", "Stub open aspect E."}
         assert all(p["check"]["status"] in ("open", "narrowed") and p["check"]["screened"] >= 3 and p["check"]["queries"] for p in s["open"])
-        # Still open as stated, with the paper's own words kept as evidence (and only because they are really in it).
+        abstracts = {r.title: _norm_text(r.abstract) for r in sources.corpus.values()}
+
+        # Stated by two papers, each in words that are really in its text. The third paper the model
+        # named is dropped: the words attributed to it are not in it.
         a = points["Stub open aspect A."]
-        assert a["basis"] == "limitation" and a["grounded"] == "abstract" and a["quote"] and a["paper"]["title"]
-        assert _norm_text(a["quote"]) in _norm_text(next(r.abstract for r in sources.corpus.values() if r.title == a["paper"]["title"]))
-        assert points["Stub open aspect B."]["grounded"] == "set" and points["Stub open aspect B."]["paper"] is None
+        assert a["support"] == "corroborated" and a["basis"] == "limitation" and a["grounded"] == "abstract" and len(a["also_in"]) == 1
+        assert _norm_text(a["quote"]) in abstracts[a["paper"]["title"]]
+        assert _norm_text(a["also_in"][0]["quote"]) in abstracts[a["also_in"][0]["title"]] and a["also_in"][0]["title"] != a["paper"]["title"]
+        # It names the solved aspect next to it and what separates the two.
+        assert a["near_solved"] == {"point": "Stub solved aspect, offline only.", "paper": s["solved"][0]["paper"], "differs": "Stub: the streaming case is not covered."}
+
+        # No paper states B or D: they are what the model did not find, and say so.
+        for key in ("Stub open aspect B.", "Stub open aspect D,"):
+            assert points[key]["support"] == "inferred" and points[key]["grounded"] == "set" and points[key]["paper"] is None and not points[key]["quote"]
+        # E was presented as a reported limitation, but its quote is not in the paper: it is not passed off as one.
+        e = points["Stub open aspect E."]
+        assert e["support"] == "inferred" and e["basis"] == "unexplored" and e["paper"] is None and e["unverified_source"]["title"]
+
         # Partly done elsewhere: narrowed to what is left, the original wording kept, the closest work named.
         d = points["Stub open aspect D,"]
         assert d["check"]["status"] == "narrowed" and "narrowed" in d["point"] and "partially done" in d["original"] and d["check"]["closest"]
@@ -559,11 +572,18 @@ def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
         assert [r["point"] for r in s["ruled_out"]] == ["Stub open aspect C, already solved elsewhere."]
         ruled = s["ruled_out"][0]
         assert ruled["solved_by"]["title"] and ruled["solved_by"]["title"] != ruled["paper"]["title"]  # a paper never refutes its own limitation
-        assert not any("paper_id" in p or "solved_by" in p for p in s["open"])
-        # Gaps the field shares come before one method's own limitation, and only the latter is "specific".
-        assert [p["scope"] for p in s["open"]] == ["field", "field", "specific"] and a["scope"] == "specific"
+        assert not any("paper_id" in p or "solved_by" in p for p in s["open"] + s["solved"])
+        # Strongest evidence first.
+        assert [p["support"] for p in s["open"]] == ["corroborated", "inferred", "inferred", "inferred"]
         assert not any(p["check"]["thin"] for p in s["open"])  # each check read search results, the sub-problem's papers and the map
     assert all(frontier._has_anchor(s["core_query"].split(), ["sparse", "autoencoders"]) for s in subs)
+    # The check is shown the paper behind the scan's own "already solved" item first.
+    assert "ALREADY SOLVED" in llm.prompts["frontier_verify"] and "result 1 is credited with: Stub solved aspect, offline only." in llm.prompts["frontier_verify"]
+
+    # An open point worded like a solved one is caught even when the model does not link them.
+    solved = [{"point": "Consistent depth over super-long videos at per-frame efficiency."}, {"point": "Sharp boundaries on driving scenes."}]
+    assert frontier._closest_solved("Consistent depth over minutes-long, super-long streaming videos", solved) is solved[0]
+    assert frontier._closest_solved("Depth under glare and strong point light sources", solved) is None
 
     # The reader picks one open aspect and gets a study.
     sub = subs[0]
@@ -617,7 +637,7 @@ def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
     pack = study.context_pack(db, wid, sid, "full")
     text = pack["markdown"]
     assert pack["papers"] == len(rebuilt) and pack["approx_tokens"] > 200
-    for expected in (planned["gap"], sub["name"], "Still open", "Checked and ruled out", "narrowed after a search", "My synthesis: the field under-tests long sequences.",
+    for expected in (planned["gap"], sub["name"], "Still open", "Checked and ruled out", "narrowed after a search", "no paper states this", "nearest solved aspect", "My synthesis: the field under-tests long sequences.",
                      "My own note.", "My wording of the method.", "## Reading list", "How to use this brief"):
         assert expected in text, expected
     assert all(p["title"] in text for p in db.study_papers(sid))

@@ -483,15 +483,23 @@ def _subproblem_section(sub: dict | None) -> list[str]:
 
 
 def _check_line(pt: dict) -> str:
-    """How far an open point can be trusted: what it rests on and what a search for a solution found."""
+    """How far an open point can be trusted: who states it, what is solved next to it, what a search found."""
     check = pt.get("check")
     if not check:
         return ""
     parts = []
-    if pt.get("scope") == "specific":
-        parts.append("specific to one method or application, so other approaches may not share it")
+    support = pt.get("support") or ("single" if pt.get("scope") == "specific" else "")
+    if support == "corroborated":
+        parts.append(f"stated by {1 + len(pt.get('also_in') or [])} papers in their own words")
+    elif support == "single":
+        parts.append("stated by one paper only, so other approaches may not share it")
+    elif support == "inferred":
+        parts.append("no paper states this; it is what the analysis did not find in the papers it read")
     if pt.get("quote"):
         parts.append(f"the authors' words: “{pt['quote']}”")
+    near = pt.get("near_solved")
+    if near:
+        parts.append(f"nearest solved aspect: {near['point'].rstrip('.')}" + (f" (what differs: {near['differs'].rstrip('.')})" if near.get("differs") else " (the analysis did not say what differs)"))
     status, screened = check.get("status"), check.get("screened") or 0
     if status == "open":
         parts.append(f"still open after a search that screened {screened} papers")

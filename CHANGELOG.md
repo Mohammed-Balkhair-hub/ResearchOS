@@ -13,9 +13,14 @@ All notable changes to ResearchOS are recorded here. The format follows
   named "metric scale" or "domain adaptation" was searched and measured across all of science,
   which pulled in unrelated papers and made it look saturated. Results that only share its
   keywords are set aside.
-- **Gaps of the field are separated from limits of one method.** A gap shown by two or more
-  papers, or handled by none, is listed first. A limitation that follows from one paper's own
-  design or one application domain is listed apart, as a lead.
+- **Gaps are graded by who states them, and only checked quotes count.** A gap is listed under
+  "Open gaps" when two or more papers state it, each in words found in its own text. One paper's
+  statement is listed apart as a lead. A point no paper states is listed as inferred: it is what
+  the analysis did not find in the papers it read, and it is no longer worded or labelled as a
+  reported limitation. A paper named without words from its text does not count as support.
+- **Open gaps are tested against the solved list.** Each open point names the nearest solved
+  aspect and what it needs that the solved one does not deliver, and the check reads the papers
+  behind the solved list first. A point that a solved aspect already covers is ruled out.
 - **Stronger checks.** The search for existing work matches any word, ranked by relevance, and
   widens whenever it finds fewer than ten candidates. It also reads the sub-problem's own papers
   and the map. A check that read fewer than eight papers, or got no search results, is marked as

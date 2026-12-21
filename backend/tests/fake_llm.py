@@ -21,6 +21,7 @@ class FakeLLM(LLMClient):
     def __init__(self, db) -> None:
         super().__init__(db)
         self.calls = []
+        self.prompts: dict[str, str] = {}  # purpose → the last prompt sent for it
 
     def ready(self) -> bool:
         return True
@@ -34,6 +35,7 @@ class FakeLLM(LLMClient):
     async def _invoke(self, provider, model, key, tier, system, prompt, max_tokens, schema, purpose, ctx) -> _Reply:
         self._check_budget(ctx)
         self.calls.append(purpose)
+        self.prompts[purpose] = prompt
         text = json.dumps(self._answer(schema.__name__ if schema else "", prompt, purpose)) if schema else "ok"
         reply = _Reply(text, len(prompt) // 4, len(text) // 4, model, cost_usd=0.0001)
         self._log(ctx, provider, model, tier, purpose, reply, cached=False, latency_ms=1)
@@ -98,16 +100,25 @@ class FakeLLM(LLMClient):
         if schema == "LLMSubfieldAssessment":
             core = re.search(r"match “([^”]+)”", prompt)
             queries = [core.group(1) if core else "research topic", "dictionary learning features"]
-            second = nums[min(1, len(nums) - 1)]
-            # Quote the second paper's own words when the prompt shows them, so the grounding check has something real to find.
-            shown = re.search(rf"^\[{second}\] .*\n\s+(?:Abstract|What it does \(abstract\)): (.{{30,70}})\b", prompt, flags=re.M)
+
+            def words_of(n: int) -> str:
+                """The first words the prompt shows for paper n, so the grounding check has something real to find."""
+                shown = re.search(rf"^\[{n}\] .*\n\s+(?:Abstract|What it does \(abstract\)): (.{{30,70}})\b", prompt, flags=re.M)
+                return shown.group(1) if shown else ""
+
+            first, second, third = nums[0], nums[min(1, len(nums) - 1)], nums[min(2, len(nums) - 1)]
             return {"summary": "Stub: early results exist; several aspects remain open.",
-                    "solved": [{"point": "Stub solved aspect.", "n": nums[0]}],
+                    "solved": [{"point": "Stub solved aspect, offline only.", "n": first}],
                     "open": [
-                        {"point": "Stub open aspect A.", "n": second, "basis": "limitation", "scope": "specific", "also_in": [], "quote": shown.group(1) if shown else "", "check_queries": queries},
-                        {"point": "Stub open aspect B.", "n": 0, "basis": "assumption", "scope": "field", "quote": "", "check_queries": queries},
-                        {"point": "Stub open aspect C, already solved elsewhere.", "n": second, "basis": "future_work", "quote": "words that are not in the paper at all", "check_queries": queries},
+                        # Two papers say it in their own words; a third is named with words it never wrote.
+                        {"point": "Stub open aspect A.", "n": second, "basis": "limitation", "quote": words_of(second),
+                         "also": [{"n": third, "quote": words_of(third)}, {"n": first, "quote": "words this paper never wrote"}],
+                         "solved_k": 1, "differs": "Stub: the streaming case is not covered.", "check_queries": queries},
+                        {"point": "Stub open aspect B.", "n": 0, "basis": "assumption", "quote": "", "check_queries": queries},
+                        {"point": "Stub open aspect C, already solved elsewhere.", "n": second, "basis": "future_work", "quote": words_of(second), "check_queries": queries},
                         {"point": "Stub open aspect D, partially done by later work.", "n": 0, "basis": "unexplored", "quote": "", "check_queries": queries},
+                        # Presented as a reported limitation, but the quoted words are not in the paper.
+                        {"point": "Stub open aspect E.", "n": third, "basis": "limitation", "quote": "words that are not in the paper at all", "check_queries": queries},
                     ],
                     "crowded": False}
         if schema == "LLMPointCheck":

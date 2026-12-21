@@ -141,7 +141,7 @@ function FrontierPanel({
   onOpenStudy: (id: string) => void;
 }) {
   const frontierCount = frontier.subproblems.filter((sp) => sp.is_frontier).length;
-  const openCount = frontier.subproblems.reduce((n, sp) => n + sp.open.filter((pt) => pt.scope !== 'specific').length, 0);
+  const openCount = frontier.subproblems.reduce((n, sp) => n + sp.open.filter((pt) => supportOf(pt) === 'corroborated').length, 0);
   return (
     <section className="card overflow-hidden" aria-label="Field frontier">
       <header className="flex items-start gap-2 px-3 py-2.5">
@@ -186,8 +186,10 @@ function SubproblemRow({
   const studyFor = (focus: string | null) => mine.find((st) => (focus === null ? st.gap !== '' && !sub.open.some((o) => o.point === st.gap) : st.gap === focus));
   const wholeStudy = studyFor(null);
   const busy = starting !== null;
-  const shared = sub.open.filter((pt) => pt.scope !== 'specific');
-  const specific = sub.open.filter((pt) => pt.scope === 'specific');
+  const shared = sub.open.filter((pt) => supportOf(pt) === 'corroborated');
+  const specific = sub.open.filter((pt) => supportOf(pt) === 'single');
+  const inferred = sub.open.filter((pt) => supportOf(pt) === 'inferred');
+  const graded = sub.open.some((pt) => pt.support);
   const gapItem = (pt: SubproblemPoint, i: number) => {
     const existing = studyFor(pt.point);
     const key = `${sub.id}:${pt.point}`;
@@ -205,7 +207,7 @@ function SubproblemRow({
         ) : (
           <button
             type="button"
-            className={`btn shrink-0 ${pt.scope === 'specific' ? 'btn-outline' : 'btn-accent'}`}
+            className={`btn shrink-0 ${supportOf(pt) === 'corroborated' ? 'btn-accent' : 'btn-outline'}`}
             disabled={busy}
             title={job ? 'The study is created now; its reading plan starts when the running job finishes.' : undefined}
             onClick={() => void onStartStudy({ subproblem_id: sub.id, focus: pt.point })}
@@ -240,7 +242,8 @@ function SubproblemRow({
             {size}
             {sub.growth !== null && ` · ×${sub.growth >= 10 ? Math.round(sub.growth) : sub.growth.toFixed(1)} in two years`}
             {` · ${shared.length} open gap${shared.length === 1 ? '' : 's'}`}
-            {specific.length > 0 && ` · ${specific.length} single-method limit${specific.length === 1 ? '' : 's'}`}
+            {specific.length > 0 && ` · ${specific.length} from one paper`}
+            {inferred.length > 0 && ` · ${inferred.length} inferred`}
           </span>
         </span>
         <span className="hidden shrink-0 sm:block">
@@ -267,9 +270,12 @@ function SubproblemRow({
               <span className="h-2 w-2 rounded-full" style={{ background: BRAND.accent }} aria-hidden="true" />
               Open gaps
             </div>
+            {graded && shared.length > 0 && (
+              <p className="mb-1.5 text-xs leading-relaxed text-ink-3">Stated by two or more papers, each in its own words.</p>
+            )}
             {shared.length === 0 ? (
               <p className="text-xs text-ink-3">
-                {specific.length > 0 ? 'No gap shared across this sub-problem was identified. See the single-method limits below.' : 'No open aspect was identified in this sub-problem.'}
+                {sub.open.length > 0 ? 'No gap here is stated by more than one paper. See the weaker leads below.' : 'No open aspect was identified in this sub-problem.'}
               </p>
             ) : (
               <ul className="space-y-2">{shared.map(gapItem)}</ul>
@@ -280,12 +286,26 @@ function SubproblemRow({
             <div>
               <div className="section-title mb-1 flex items-center gap-1.5">
                 <span className="h-2 w-2 rounded-full bg-ink-3" aria-hidden="true" />
-                Limits of a single method or application
+                Stated by one paper
               </div>
               <p className="mb-1.5 text-xs leading-relaxed text-ink-3">
-                Each comes from one paper's own design or one application domain. Other approaches may not share it, so it is a lead, not yet a gap of the field.
+                One paper says this, often about its own method or application. Other approaches may not share it, so it is a lead, not yet a gap of the field.
               </p>
               <ul className="space-y-2">{specific.map(gapItem)}</ul>
+            </div>
+          )}
+
+          {inferred.length > 0 && (
+            <div>
+              <div className="section-title mb-1 flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full border border-ink-3" aria-hidden="true" />
+                Inferred: no paper states these
+              </div>
+              <p className="mb-1.5 text-xs leading-relaxed text-ink-3">
+                The analysis did not find these in the {sub.evidence?.papers ?? 'few'} papers it read for this sub-problem. Not finding something in a sample is
+                not proof that nobody has done it.
+              </p>
+              <ul className="space-y-2">{inferred.map(gapItem)}</ul>
             </div>
           )}
 
@@ -357,6 +377,11 @@ function PointSource({ point, onOpenPaper }: { point: SubproblemPoint; onOpenPap
   return <span className="mt-0.5 block text-xs text-ink-3">{truncate(paper.title, 90)}</span>;
 }
 
+/** Scans from 0.2.1 graded gaps as field-level or specific to one method; map that onto today's evidence classes. */
+function supportOf(pt: SubproblemPoint): 'corroborated' | 'single' | 'inferred' {
+  return pt.support ?? (pt.scope === 'specific' ? 'single' : 'corroborated');
+}
+
 const BASIS: Record<OpenBasis, string> = {
   limitation: 'Stated limitation',
   future_work: 'Left as future work',
@@ -389,7 +414,8 @@ function PointEvidence({ point, onOpenPaper }: { point: SubproblemPoint; onOpenP
   const check = point.check;
   if (!check) return <PointSource point={point} onOpenPaper={onOpenPaper} />;
   const where =
-    point.grounded === 'fulltext' ? 'read in the paper' : point.grounded === 'abstract' ? 'from the abstract only' : 'from the set of papers as a whole';
+    point.grounded === 'fulltext' ? 'read in the paper' : point.grounded === 'abstract' ? 'from the abstract only' : 'not stated by any paper read';
+  const near = point.near_solved;
   return (
     <div className="mt-1.5 space-y-1.5 text-xs leading-relaxed text-ink-2">
       <p>
@@ -403,15 +429,27 @@ function PointEvidence({ point, onOpenPaper }: { point: SubproblemPoint; onOpenP
         )}
       </p>
       {point.quote && <blockquote className="border-l-2 border-line pl-2 italic text-ink-2">“{point.quote}”</blockquote>}
-      {(point.also_in?.length ?? 0) > 0 && (
+      {(point.also_in ?? []).map((p, i) => (
+        <div key={i}>
+          <span className="text-ink-3">Also stated by </span>
+          <PaperLink paper={p} onOpenPaper={onOpenPaper} max={70} />
+          {p.quote && <blockquote className="mt-1 border-l-2 border-line pl-2 italic text-ink-2">“{p.quote}”</blockquote>}
+        </div>
+      ))}
+      {point.unverified_source && (
+        <p className="text-ink-3">
+          The analysis pointed to <PaperLink paper={point.unverified_source} onOpenPaper={onOpenPaper} max={60} />, but the words it quoted are not in
+          that paper's text.
+        </p>
+      )}
+      {near && (
         <p>
-          <span className="text-ink-3">Also shown by: </span>
-          {point.also_in?.map((p, i) => (
-            <span key={i}>
-              {i > 0 && ' · '}
-              <PaperLink paper={p} onOpenPaper={onOpenPaper} max={60} />
-            </span>
-          ))}
+          <span className="text-ink-3">Nearest solved: </span>
+          {near.point}
+          <span className="block">
+            <span className="text-ink-3">What is still missing: </span>
+            {near.differs || <span style={{ color: BRAND.accentHover }}>not stated. Read this gap against that solved item before relying on it.</span>}
+          </span>
         </p>
       )}
       <p className="flex items-start gap-1.5">
