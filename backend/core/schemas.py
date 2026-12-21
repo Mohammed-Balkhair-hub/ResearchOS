@@ -419,13 +419,51 @@ class LLMPoint(BaseModel):
     n: int = Field(default=0, description="Number of the listed paper that best supports it, 0 if none")
 
 
+OpenBasis = Literal["limitation", "future_work", "assumption", "tradeoff", "unexplored"]
+
+
+class LLMOpenPoint(LLMPoint):
+    basis: OpenBasis = Field(default="unexplored", description="limitation: a paper says it about its own method or reports a failure case. future_work: authors name it as left for later. assumption: something every listed paper assumes, skips or never measures. tradeoff: separate branches each fix one failure with a different add-on and nothing reconciles them. unexplored: a setting nobody here attempts.")
+    quote: str = Field(default="", description="The words from paper n's evidence that support the point, copied exactly, at most 30 words; empty when n is 0")
+    check_queries: list[str] = Field(default_factory=list, description="2 keyword queries of 3-6 words that the title or abstract of a paper SOLVING this would match: the first in this sub-field's vocabulary, the second in the vocabulary of a neighbouring field that may have solved the same thing under another name")
+
+    @field_validator("basis", mode="before")
+    @classmethod
+    def _known_basis(cls, v: object) -> str:
+        v = str(v or "").strip().lower().replace(" ", "_").replace("-", "_")
+        return v if v in ("limitation", "future_work", "assumption", "tradeoff", "unexplored") else "limitation" if "fail" in v or "limit" in v else "unexplored"
+
+
 class LLMSubfieldAssessment(BaseModel):
     """State of one sub-problem, judged from its own literature."""
 
     summary: str = Field(description="2 sentences: where this sub-problem stands today")
     solved: list[LLMPoint] = Field(default_factory=list, description="Aspects that are convincingly handled by existing work")
-    open: list[LLMPoint] = Field(default_factory=list, description="Aspects that remain unsolved or only weakly addressed, as specific as the evidence allows")
+    open: list[LLMOpenPoint] = Field(default_factory=list, description="Aspects that are still unsolved after the newest listed work, as specific as the evidence allows")
     crowded: bool = Field(default=False, description="True if many groups are publishing near-identical incremental variants")
+
+
+class LLMCheckFinding(BaseModel):
+    n: int = Field(description="Search result number")
+    relation: Literal["solves", "partial", "adjacent"] = "adjacent"
+    note: str = Field(default="", description="One line: exactly what this paper does with respect to the claim")
+
+
+class LLMPointCheck(BaseModel):
+    """Is a claimed open problem still open, given the results of a search for work that solves it?"""
+
+    verdict: Literal["open", "partially_addressed", "addressed"]
+    solver_n: int = Field(default=0, description="Number of the result that addresses it, 0 if none")
+    findings: list[LLMCheckFinding] = Field(default_factory=list, description="Only the results that solve or partly address the claim")
+    residual: str = Field(default="", description="If partially_addressed: the claim rewritten as one sentence covering only what is still not done")
+    note: str = Field(default="", description="One sentence explaining the verdict")
+    followup_query: str = Field(default="", description="One more keyword query (3-6 words) if a solving paper could plausibly exist under vocabulary this search did not use; otherwise empty")
+
+    @field_validator("verdict", mode="before")
+    @classmethod
+    def _known_verdict(cls, v: object) -> str:
+        v = str(v or "").strip().lower().replace(" ", "_").replace("-", "_")
+        return "addressed" if v in ("addressed", "solved") else "partially_addressed" if v.startswith("partial") else "open"
 
 
 # ── Studies: reading plan ──

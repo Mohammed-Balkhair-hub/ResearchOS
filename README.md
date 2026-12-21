@@ -101,12 +101,14 @@ OpenAlex and arXiv match every word of a query literally, so one misspelling or 
 
 ### Finding what is open: the frontier scan
 
-A broad map only shows what its seed search surfaced, so "gaps" read off it are often already solved. The frontier scan ([`frontier.py`](backend/core/frontier.py)) goes deeper, one sub-problem at a time:
+A broad map only shows what its seed search surfaced, and an abstract mostly says what *earlier* work could not do, which is that paper's motivation and usually the thing it then solves. "Gaps" read off either are often already closed. The frontier scan ([`frontier.py`](backend/core/frontier.py)) goes deeper, one sub-problem at a time:
 
 1. **Decompose** the map into 6–8 concrete sub-problems.
 2. **Deep-dive** each one with its own targeted search and **measure its maturity** from the literature itself: how many papers match, how that number moves year by year, how old the line of work is, whether surveys exist. Stages: emerging, growing, maturing, saturated.
-3. **Assess** what is convincingly solved and what is still open in each, citing the papers.
-4. **Mark the frontier**: young, accelerating sub-problems with open aspects. Saturated ones are never marked while anything else qualifies. The frontier's key papers are merged into the map.
+3. **Read** the newest key papers of each sub-problem in full (up to six per sub-problem) and pull out what their authors say is still open: limitations, failure cases, future work. This step uses no model; it skips introductions and related-work sections on purpose.
+4. **Assess** what is solved and what is open, reading the papers oldest first together with the way they judge each other where one cites another. Every open point names its basis (a stated limitation, future work, an assumption all the papers share, a trade-off between branches, a setting nobody attempts) and, where a paper states it, quotes the paper. A quote is kept only if those words are really in the text.
+5. **Verify** every open point with a search for work that already does it, in the sub-field's vocabulary and in a neighbouring field's. Already done: ruled out and kept on record with the paper that did it. Partly done: narrowed to what is left. Only the rest are shown as gaps, each with what the check read.
+6. **Mark the frontier**: young, accelerating sub-problems whose open aspects survived. Saturated ones are never marked while anything else qualifies. The frontier's key papers are merged into the map.
 
 The scan stops there on purpose. It does not write research ideas: models at this price point produce plausible-sounding ones that do not survive contact with the literature. Its output is the list of open aspects, and each one can become a study.
 
@@ -138,7 +140,7 @@ Work is routed to four tiers, each with its own model ID (Settings → Models). 
 |---|---|---|
 | Lite | query expansion, abstract triage, cluster names, stance verdicts | many small calls |
 | Reader | every full PDF → comparison matrix | the most tokens of any tier; cheap by default |
-| Workhorse | sub-problem assessment, reading-plan curation, note drafts | one call per sub-problem, plan or paper |
+| Workhorse | sub-problem assessment, the check on each open point, reading-plan curation, note drafts | one call per sub-problem, open point, plan or paper |
 | Reasoning | sub-problem decomposition, chat and tutor, adversarial critique | few, large |
 
 Every call is logged with its tokens and estimated cost (sidebar → Spend), and a per-run **budget** stops a job before it exceeds the amount you set. Reading full papers is the largest share of a run, which is why the Reader tier defaults to a cheap model for every provider: a first map costs cents. Put a stronger model there only if you find the extracted facts unreliable.
@@ -203,7 +205,7 @@ backend/
     query_builder.py      plain-language direction → search queries
     graph_auditor.py      graph expansion, PageRank, clustering, citation sentences, stance audit
     pdf_extractor.py      PDF download, Markdown, chunking, matrix extraction
-    frontier.py           sub-problems, maturity, solved and open aspects
+    frontier.py           sub-problems, maturity, open aspects grounded in full text and checked by search
     study.py              reading plans, note drafts, context brief and notebook export
     synthesis_agents.py   grounded chat and tutor, adversarial critique, live prior-work search
     pairing.py            one-time codes and per-device tokens for iPad access
@@ -222,7 +224,8 @@ docs/                     the download page (GitHub Pages)
 - The stance audit only covers citations whose sentences could be found: the citing paper must be parsed, or Semantic Scholar must have contexts for it.
 - Long papers are trimmed to about 80,000 characters (start and end) for matrix extraction; the log says how many were trimmed.
 - Scanned PDFs without a text layer are skipped. OCR is off by design.
-- arXiv allows one request every three seconds, so a frontier scan or a reading plan takes a few minutes.
+- arXiv allows one request every three seconds, so a reading plan takes a few minutes and a frontier scan, which also fetches papers and checks every open point, several.
+- The check on a gap can only rule out what a keyword search finds. A gap marked "still open" means nothing among the papers screened does it, not that nothing exists. Points that rest on the whole set of papers (a shared assumption, an unexplored setting) are the model's reading of that set and deserve the most scrutiny.
 - Model output is not ground truth. The app shows its evidence (quotes, queries, papers read) so that you can check it.
 
 ## Citing

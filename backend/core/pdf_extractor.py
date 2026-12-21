@@ -191,6 +191,108 @@ def body_text(markdown: str, limit: int = FULLTEXT_CHARS) -> tuple[str, bool]:
     return f"{body[:head]}\n\n[… middle of the paper omitted for length …]\n\n{body[-tail:]}", True
 
 
+# ───────────────────────────── What the authors say is still open ─────────────────────────────
+
+# A paper's introduction and related-work sections say what *earlier* work could not do; that is the
+# paper's motivation, and the paper then goes on to address it. What is still open after the paper
+# is written elsewhere: in its limitations, failure cases, discussion, conclusion and future work.
+_FRONT_SECTION = re.compile(r"^(?:[\dIVX]+[.\d]*\s*)?(abstract|introduction|related works?|background|preliminar|prior work|motivation|overview)", re.I)
+# A heading that announces the authors' own caveats: "6 Limitations", "Conclusion and Future Work",
+# "H. Limitations and Failure Cases". Not "2.1 Limitations of existing methods", which is about others.
+_OPEN_SECTION = re.compile(
+    r"^(?:[A-Z]\.|[\dIVXA-Z]+(?:\.\d+)*\.?)?\s*(?:(?:discussions?|conclusions?|concluding remarks|summary)\s*(?:,|and|&)\s*)?"
+    r"(?:limitations?|failure (?:cases?|modes?|analysis)|future (?:work|directions?|research)|open (?:problems?|questions?|challenges?)|shortcomings?|weaknesses)(?!\s+of\b)",
+    re.I,
+)
+_CLOSING_SECTION = re.compile(r"\b(discussion|conclusions?|concluding|summary|outlook)\b", re.I)
+_OPEN_CUE = re.compile(
+    r"\b(limitations?|limited (?:to|by)|fail(?:s|ed|ure)?\b|future work|future research|we leave|left (?:for|to) future|"
+    r"remains? (?:an? )?(?:open|unsolved|unclear|challenging|difficult|unexplored)|open (?:problem|question|challenge)|"
+    r"(?:does|do|did) not (?:handle|support|generali[sz]e|scale|address|consider|account|work|model|extend)|"
+    r"cannot (?:handle|recover|model|scale|generali[sz]e|be applied|deal)|unable to|struggles?|drawbacks?|shortcomings?|"
+    r"beyond the scope|not (?:yet )?(?:addressed|explored|studied|evaluated|tested|supported)|we (?:did|do) not (?:evaluate|test|explore|consider|study)|"
+    r"degrades?|breaks? down|still (?:requires?|suffers?|relies|struggles?))",
+    re.I,
+)
+_SELF_REFERENCE = re.compile(r"\b(we|our|ours|this (?:work|paper|method|approach|study|model)|the proposed|future)\b", re.I)
+
+
+_INLINE_OPEN = re.compile(r"\*\*\s*(?:limitations?|failure cases?|future work)(?:\s+and\s+[a-z ]{3,20})?\s*[.:]?\s*\*\*", re.I)
+_RESOLVED = re.compile(
+    r"\b(address(?:es|ed|ing)?|overcom(?:e|es|ing)|avoid(?:s|ing)?|tackl(?:e|es|ing)|resolv(?:e|es|ing)|alleviat(?:e|es|ing)|mitigat(?:e|es|ing)|solv(?:e|es|ing))"
+    r" (?:this|these|the|such|those) (?:limitations?|issues?|problems?|drawbacks?|shortcomings?|challenges?)", re.I)
+
+
+def open_problem_passages(markdown: str, limit: int = 1500) -> str:
+    """The authors' own statements of what their work leaves open, taken from the back of the paper.
+
+    Returns short passages prefixed with their section name, in reading order, or "" when the paper
+    has no recognisable statement of this kind. Front matter is skipped on purpose (see above)."""
+    chunks = [(section, text) for section, text in chunk_markdown(markdown) if not is_reference_section(section)]
+    if not chunks:
+        return ""
+    total = sum(len(t) for _, t in chunks) or 1
+    picked: list[tuple[float, int, str, str]] = []
+    seen_chars = 0
+    for idx, (section, text) in enumerate(chunks):
+        position = seen_chars / total
+        seen_chars += len(text)
+        if _FRONT_SECTION.match(section) or (not section and position < 0.2):
+            continue
+        text = re.sub(r"\s+", " ", text)
+        if "Answer: [" in text:
+            continue  # a conference checklist ("Does the paper discuss limitations? Answer: [Yes]")
+        dedicated = bool(_OPEN_SECTION.search(section))
+        closing = bool(_CLOSING_SECTION.search(section))
+        inline = _INLINE_OPEN.search(text)
+        if inline and not dedicated:  # a "Limitations." paragraph inside another section
+            text, dedicated, closing = text[inline.start():], True, False
+        if not dedicated and not closing and position < 0.6:
+            continue  # method and experiment sections: "X fails" there is usually about a baseline
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z(\[*])", text) if len(s.strip()) > 25 and s.count("|") < 2]
+        if dedicated and closing:  # "Conclusion and limitations": skip the recap, start where the caveats do
+            first = next((i for i, s in enumerate(sentences) if _OPEN_CUE.search(s) and not _RESOLVED.search(s)), len(sentences))
+            kept = sentences[first:]
+        elif dedicated:
+            kept = sentences
+        else:
+            kept = []
+            for i, sentence in enumerate(sentences):
+                if not _OPEN_CUE.search(sentence) or _RESOLVED.search(sentence):
+                    continue
+                # Outside a conclusion, only the authors speaking about their own work counts:
+                # "X et al. fails on ..." in an experiment section describes a baseline.
+                if not closing and (not _SELF_REFERENCE.search(sentence) or "et al" in sentence):
+                    continue
+                if i and re.match(r"(These|This|Such|Those)\b", sentence):
+                    kept.append(sentences[i - 1])  # "These limitations ..." points at the sentence before
+                kept.append(sentence)
+                if i + 1 < len(sentences) and len(sentence) < 160:
+                    kept.append(sentences[i + 1])  # a short cue sentence needs the one after it
+        kept = list(dict.fromkeys(kept))
+        if not kept:
+            continue
+        score = (3.0 if dedicated else 1.5 if closing else 0.4) + min(3, len(kept)) * 0.3
+        picked.append((score, idx, section, " ".join(kept)))
+    if any(score >= 3.0 for score, *_ in picked):
+        picked = [p for p in picked if p[0] >= 1.5]  # a dedicated section exists: stray body sentences add only noise
+    else:
+        stray = [p for p in picked if p[0] < 1.5][:2]
+        picked = [p for p in picked if p[0] >= 1.5] + stray
+    if not picked:
+        return ""
+    out: list[tuple[int, str]] = []
+    used = 0
+    for score, idx, section, text in sorted(picked, key=lambda p: (-p[0], p[1])):
+        room = limit - used
+        if room < 160:
+            break
+        piece = text if len(text) <= room else text[:room].rsplit(" ", 1)[0] + " …"
+        out.append((idx, f"({section or 'body'}) {piece}"))
+        used += len(piece)
+    return "\n".join(text for _, text in sorted(out))
+
+
 async def index_pdf(ctx_db, paper_id: str, pdf_path: Path, parser: str) -> bool:
     """Parse a PDF on a worker thread and index its chunks. Returns False when no text came out."""
     global _parse_sem

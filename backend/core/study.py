@@ -471,8 +471,34 @@ def _subproblem_section(sub: dict | None) -> list[str]:
             out += ["", f"**{label}**", ""]
             for pt in points:
                 ref = f" ({pt['paper']['title']}, {pt['paper'].get('year') or 'n.d.'})" if pt.get("paper") else ""
-                out.append(f"- {pt['point']}{ref}")
+                out.append(f"- {pt['point']}{ref}{_check_line(pt)}")
+    ruled_out = sub.get("ruled_out") or []
+    if ruled_out:
+        out += ["", "**Checked and ruled out** (looked open, but a search found work that already does it)", ""]
+        for pt in ruled_out:
+            by = pt.get("solved_by") or {}
+            out.append(f"- {pt['point']} — done by {by.get('title', 'an existing paper')} ({by.get('year') or 'n.d.'})"
+                       + (f": {by['overlap']}" if by.get("overlap") else ""))
     return out + [""]
+
+
+def _check_line(pt: dict) -> str:
+    """How far an open point can be trusted: what it rests on and what a search for a solution found."""
+    check = pt.get("check")
+    if not check:
+        return ""
+    parts = []
+    if pt.get("quote"):
+        parts.append(f"the authors' words: “{pt['quote']}”")
+    status, screened = check.get("status"), check.get("screened") or 0
+    if status == "open":
+        parts.append(f"still open after a search that screened {screened} papers")
+    elif status == "narrowed":
+        closest = "; ".join(f"{c['title']} ({c.get('year') or 'n.d.'})" for c in check.get("closest") or [])
+        parts.append(f"narrowed after a search that screened {screened} papers" + (f"; closest existing work: {closest}" if closest else ""))
+    else:
+        parts.append("not checked against the literature")
+    return " — " + "; ".join(parts)
 
 
 def _disputes(db: Database, wid: str, ids: set[str], titles: dict[str, str]) -> list[str]:

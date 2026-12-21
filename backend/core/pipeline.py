@@ -312,7 +312,8 @@ async def run_gaps(ctx: RunContext, options: dict) -> None:
     stats = await frontier.run(ctx)
     ctx.log(
         f"Frontier scan complete: {stats['subproblems']} sub-problems measured, {stats['frontier']} on the frontier, "
-        f"{stats['open_aspects']} open aspects identified. Pick one to study.",
+        f"{stats['open_aspects']} open aspects left after checking each one against the literature"
+        + (f" ({stats['ruled_out']} ruled out as already solved)" if stats["ruled_out"] else "") + ". Pick one to study.",
         "success",
     )
 

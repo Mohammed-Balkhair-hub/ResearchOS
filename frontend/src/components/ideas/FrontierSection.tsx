@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { BookOpenCheck, ChevronDown, Layers, PenLine, Radar, RefreshCw, Sparkles } from 'lucide-react';
-import { api, type FrontierData, type StudySummary, type Subproblem, type SubproblemPoint } from '../../api/client';
+import { BookOpenCheck, ChevronDown, CircleCheck, CircleHelp, Layers, PenLine, Radar, RefreshCw, Scissors, Sparkles } from 'lucide-react';
+import { api, type FrontierData, type OpenBasis, type PriorWork, type RuledOutPoint, type StudySummary, type Subproblem, type SubproblemPoint } from '../../api/client';
 import { BRAND } from '../../theme/tokens';
 import { errorMessage, relTime, truncate } from '../../lib/format';
 import { useApp } from '../../lib/store';
@@ -82,14 +82,16 @@ export default function FrontierSection({
           >
             {noPapers
               ? 'The scan starts from the papers in the map, so the workspace needs papers first.'
-              : 'The scan splits the field into sub-problems, searches each one in depth and measures how settled it is: how much has been published, how fast that is growing, what is solved and what is still open. It finds the gaps; it does not write ideas for you. Pick a gap and you get a reading plan to master it. Expect a few minutes.'}
+              : 'The scan splits the field into sub-problems, searches each one in depth and measures how settled it is: how much has been published and how fast that is growing. It then reads the limitations and future-work sections of the newest key papers, and searches for existing work on every gap before showing it. It finds the gaps; it does not write ideas for you. Expect several minutes.'}
           </EmptyState>
         )
       ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="min-w-0 flex-1 text-[13px] leading-relaxed text-ink-2">
-              The scan finds where the field is open. It does not write ideas: pick a gap and study it.
+              {frontier.subproblems.some((sp) => sp.open.some((pt) => pt.check))
+                ? 'Each gap below was searched for existing work before it was shown. The scan does not write ideas: pick a gap and study it.'
+                : 'These gaps come from an earlier version of the scan and were not checked against the literature. Scan again to have each one verified.'}
             </p>
             {llmReady && (
               <button type="button" className="btn btn-outline" disabled={job !== null} onClick={() => void startJob('gaps')}>
@@ -224,6 +226,7 @@ function SubproblemRow({
               Measured from papers matching <code className="rounded bg-surface-alt px-1 py-0.5 text-ink-2">{sub.core_query}</code>
               {sub.surveys > 0 && ` · ${sub.surveys} survey or benchmark paper${sub.surveys === 1 ? '' : 's'} among the top results`}
               {sub.crowded && ' · many near-identical variants'}
+              {sub.evidence && ` · judged from ${sub.evidence.papers} papers, ${sub.evidence.fulltext} read in full`}
             </p>
           </div>
 
@@ -243,7 +246,7 @@ function SubproblemRow({
                     <li key={i} className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg border border-line p-2.5">
                       <div className="min-w-[12rem] flex-1">
                         <p className="text-[13px] leading-snug text-ink">{pt.point}</p>
-                        <PointSource point={pt} onOpenPaper={openPaper} />
+                        <PointEvidence point={pt} onOpenPaper={openPaper} />
                       </div>
                       {existing ? (
                         <button type="button" className="btn btn-outline shrink-0" onClick={() => onOpenStudy(existing.id)}>
@@ -287,6 +290,8 @@ function SubproblemRow({
               </ul>
             )}
           </div>
+
+          {(sub.ruled_out?.length ?? 0) > 0 && <RuledOut items={sub.ruled_out ?? []} onOpenPaper={openPaper} />}
 
           {sub.key_papers.length > 0 && (
             <div>
@@ -333,6 +338,118 @@ function PointSource({ point, onOpenPaper }: { point: SubproblemPoint; onOpenPap
     );
   }
   return <span className="mt-0.5 block text-xs text-ink-3">{truncate(paper.title, 90)}</span>;
+}
+
+const BASIS: Record<OpenBasis, string> = {
+  limitation: 'Stated limitation',
+  future_work: 'Left as future work',
+  assumption: 'Shared assumption',
+  tradeoff: 'Unreconciled trade-off',
+  unexplored: 'Not attempted',
+};
+
+function PaperLink({ paper, onOpenPaper, max = 90 }: { paper: PriorWork; onOpenPaper: (id: string | null) => void; max?: number }) {
+  const label = `${truncate(paper.title, max)}${paper.year ? ` (${paper.year})` : ''}`;
+  if (paper.paper_id) {
+    return (
+      <button type="button" className="text-left text-link hover:underline" onClick={() => onOpenPaper(paper.paper_id)}>
+        {label}
+      </button>
+    );
+  }
+  if (paper.url) {
+    return (
+      <a href={paper.url} target="_blank" rel="noopener noreferrer" className="text-link hover:underline">
+        {label}
+      </a>
+    );
+  }
+  return <span>{label}</span>;
+}
+
+/** What an open gap rests on (which paper, in whose words) and what the search for a solution found. */
+function PointEvidence({ point, onOpenPaper }: { point: SubproblemPoint; onOpenPaper: (id: string | null) => void }) {
+  const check = point.check;
+  if (!check) return <PointSource point={point} onOpenPaper={onOpenPaper} />;
+  const where =
+    point.grounded === 'fulltext' ? 'read in the paper' : point.grounded === 'abstract' ? 'from the abstract only' : 'from the set of papers as a whole';
+  return (
+    <div className="mt-1.5 space-y-1.5 text-xs leading-relaxed text-ink-2">
+      <p>
+        <span className="font-semibold text-ink">{point.basis ? BASIS[point.basis] : 'Open point'}</span>
+        {` · ${where}`}
+        {point.paper && (
+          <>
+            {' · '}
+            <PaperLink paper={point.paper} onOpenPaper={onOpenPaper} max={70} />
+          </>
+        )}
+      </p>
+      {point.quote && <blockquote className="border-l-2 border-line pl-2 italic text-ink-2">“{point.quote}”</blockquote>}
+      <p className="flex items-start gap-1.5">
+        {check.status === 'open' ? (
+          <CircleCheck size={14} className="mt-0.5 shrink-0" style={{ color: BRAND.green }} aria-hidden="true" />
+        ) : check.status === 'narrowed' ? (
+          <Scissors size={14} className="mt-0.5 shrink-0" style={{ color: BRAND.accent }} aria-hidden="true" />
+        ) : (
+          <CircleHelp size={14} className="mt-0.5 shrink-0 text-ink-3" aria-hidden="true" />
+        )}
+        <span>
+          <span className="font-semibold text-ink">
+            {check.status === 'open'
+              ? `Still open after a search of ${check.screened} papers.`
+              : check.status === 'narrowed'
+                ? `Narrowed after a search of ${check.screened} papers.`
+                : 'Not checked against the literature.'}
+          </span>{' '}
+          {check.note}
+          {check.status === 'narrowed' && point.original && <span className="mt-0.5 block text-ink-3">Before the check: {point.original}</span>}
+        </span>
+      </p>
+      {check.closest.length > 0 && (
+        <ul className="space-y-0.5 pl-5">
+          {check.closest.map((c, i) => (
+            <li key={i} className="flex gap-1.5">
+              <span className="shrink-0 text-ink-3">Closest:</span>
+              <span className="min-w-0">
+                <PaperLink paper={c} onOpenPaper={onOpenPaper} max={70} />
+                {c.overlap && <span className="block text-ink-2">{c.overlap}</span>}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** Points the check removed: they looked open, and a paper already does them. Kept so the reader can see why. */
+function RuledOut({ items, onOpenPaper }: { items: RuledOutPoint[]; onOpenPaper: (id: string | null) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <button type="button" className="section-title flex items-center gap-1.5 hover:text-ink" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <ChevronDown size={13} className={`transition-transform ${open ? '' : '-rotate-90'}`} aria-hidden="true" />
+        Ruled out by the check ({items.length})
+      </button>
+      {open && (
+        <ul className="mt-1.5 space-y-2">
+          {items.map((pt, i) => (
+            <li key={i} className="text-xs leading-relaxed text-ink-2">
+              <span className="text-[13px] text-ink-2 line-through decoration-ink-3">{pt.point}</span>
+              <span className="mt-0.5 flex gap-1.5">
+                <span className="shrink-0 text-ink-3">Already done by</span>
+                <span className="min-w-0">
+                  <PaperLink paper={pt.solved_by} onOpenPaper={onOpenPaper} />
+                  {(pt.solved_by.overlap || pt.note) && <span className="block">{pt.solved_by.overlap || pt.note}</span>}
+                </span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 /** A study does not have to come from the scan: any topic or question can be studied. */

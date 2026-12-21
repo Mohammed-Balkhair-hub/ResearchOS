@@ -4,10 +4,25 @@ All notable changes to ResearchOS are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [0.2.1] - 2026-12-20
+## [0.2.1] - 2026-12-21
 
 ### Changed
 
+- **Gaps are grounded and checked before they are shown.** The frontier scan used to judge what
+  is open from the first lines of abstracts, which mostly say what earlier work lacked: the
+  paper's motivation, and usually the thing it then solves. Now it:
+  - fetches the newest key papers of each sub-problem and reads what their authors say is still
+    open (limitations, failure cases, future work), skipping introductions and related work;
+  - assesses the papers oldest first, with the way they judge each other in citations, so a
+    limitation that a later paper fixed counts as solved;
+  - labels every open point with its basis and quotes the paper where it states it, keeping a
+    quote only when the words are really in the text;
+  - searches for existing work on every open point, in the sub-field's vocabulary and a
+    neighbouring one. Points already done are ruled out and listed with the paper that did them;
+    points partly done are narrowed to what is left.
+
+  A scan now takes several minutes instead of a few. Scans made before this version are marked
+  as unchecked until you scan again.
 - Light is now the default theme. Dark remains one click away and is remembered once chosen.
 - A study's header is one compact row (title, stage, progress, actions) with the gap statement on
   a single line that opens on click, so the reading plan, notes and chat get the screen.

@@ -96,10 +96,30 @@ class FakeLLM(LLMClient):
                 for i in range(3)
             ]}
         if schema == "LLMSubfieldAssessment":
+            core = re.search(r"match “([^”]+)”", prompt)
+            queries = [core.group(1) if core else "research topic", "dictionary learning features"]
+            second = nums[min(1, len(nums) - 1)]
+            # Quote the second paper's own words when the prompt shows them, so the grounding check has something real to find.
+            shown = re.search(rf"^\[{second}\] .*\n\s+(?:Abstract|What it does \(abstract\)): (.{{30,70}})\b", prompt, flags=re.M)
             return {"summary": "Stub: early results exist; several aspects remain open.",
                     "solved": [{"point": "Stub solved aspect.", "n": nums[0]}],
-                    "open": [{"point": "Stub open aspect A.", "n": nums[min(1, len(nums) - 1)]}, {"point": "Stub open aspect B.", "n": 0}],
+                    "open": [
+                        {"point": "Stub open aspect A.", "n": second, "basis": "limitation", "quote": shown.group(1) if shown else "", "check_queries": queries},
+                        {"point": "Stub open aspect B.", "n": 0, "basis": "assumption", "quote": "", "check_queries": queries},
+                        {"point": "Stub open aspect C, already solved elsewhere.", "n": second, "basis": "future_work", "quote": "words that are not in the paper at all", "check_queries": queries},
+                        {"point": "Stub open aspect D, partially done by later work.", "n": 0, "basis": "unexplored", "quote": "", "check_queries": queries},
+                    ],
                     "crowded": False}
+        if schema == "LLMPointCheck":
+            claim = re.search(r"<claim>(.*?)</claim>", prompt, re.S)
+            text = claim.group(1) if claim else ""
+            if "already solved" in text:
+                return {"verdict": "addressed", "solver_n": nums[0], "findings": [{"n": nums[0], "relation": "solves", "note": "Stub: does exactly this."}],
+                        "residual": "", "note": "Stub: result 1 already does this.", "followup_query": ""}
+            if "partially done" in text:
+                return {"verdict": "partially_addressed", "solver_n": 0, "findings": [{"n": nums[0], "relation": "partial", "note": "Stub: covers half."}],
+                        "residual": "Stub open aspect D, narrowed to the half that nobody has done.", "note": "Stub: half is done.", "followup_query": ""}
+            return {"verdict": "open", "solver_n": 0, "findings": [], "residual": "", "note": "Stub: nothing found does this.", "followup_query": ""}
         if schema == "LLMReadingPlan":
             # A deliberately uneven plan: the size follows the candidates, not a fixed number.
             stages = ["foundations", "core", "core", "frontier", "frontier", "evaluation", "context"]

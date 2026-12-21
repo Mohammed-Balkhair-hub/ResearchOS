@@ -337,9 +337,45 @@ export interface PriorWork {
 
 export type MaturityStage = 'emerging' | 'growing' | 'maturing' | 'saturated';
 
+/** limitation: a paper says it about its own method · future_work: authors leave it for later ·
+ *  assumption: something every paper assumes or never measures · tradeoff: branches that each fix one
+ *  failure and are not reconciled · unexplored: a setting nobody attempts. */
+export type OpenBasis = 'limitation' | 'future_work' | 'assumption' | 'tradeoff' | 'unexplored';
+
+/** The result of searching for work that already solves an open point. */
+export interface PointCheck {
+  /** open: nothing found does it · narrowed: part was done, the point now covers the rest · unchecked: the search could not be run. */
+  status: 'open' | 'narrowed' | 'unchecked';
+  /** Candidate papers the check read. */
+  screened: number;
+  note: string;
+  /** Existing work that comes closest. */
+  closest: PriorWork[];
+  queries?: string[];
+}
+
 export interface SubproblemPoint {
   point: string;
+  /** The paper the point rests on; null when it rests on the whole set. */
   paper: PriorWork | null;
+  // The fields below are absent on scans made before gaps were grounded and checked (0.2.1 and earlier).
+  basis?: OpenBasis;
+  /** The paper's own words, kept only when they were found in its text. */
+  quote?: string;
+  /** Where the point was read: the paper's full text, only its abstract, or the set of papers as a whole. */
+  grounded?: 'fulltext' | 'abstract' | 'set';
+  check?: PointCheck;
+  /** The wording before the check narrowed it. */
+  original?: string;
+}
+
+/** A point that looked open until the check found the paper that already does it. */
+export interface RuledOutPoint {
+  point: string;
+  paper: PriorWork | null;
+  basis?: OpenBasis;
+  solved_by: PriorWork;
+  note: string;
 }
 
 /** One technical sub-problem of the field, measured from its own literature. */
@@ -367,7 +403,11 @@ export interface Subproblem {
   crowded: boolean;
   summary: string;
   solved: SubproblemPoint[];
+  /** Open points that survived the check. */
   open: SubproblemPoint[];
+  ruled_out?: RuledOutPoint[];
+  /** How many papers the assessment saw, and for how many it had the full text. */
+  evidence?: { papers: number; fulltext: number };
   key_papers: PriorWork[];
 }
 

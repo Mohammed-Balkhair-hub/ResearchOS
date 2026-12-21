@@ -405,6 +405,85 @@ def test_build_then_incremental_update_does_no_duplicate_work(db):
     config.update_settings({"run_budget_usd": 2.0, "max_pdf_papers": 20})
 
 
+def _norm_text(text: str) -> str:
+    return " ".join("".join(c if c.isalnum() else " " for c in text.lower()).split())
+
+
+def test_open_problems_come_from_the_end_of_a_paper_not_from_its_motivation():
+    paper = """# A Method
+
+## Abstract
+
+Prior methods fail to handle transparent surfaces. We propose a method that handles them.
+
+## 1 Introduction
+
+Existing approaches cannot handle transparent surfaces and remain limited to small scenes. Earlier work fails on reflections.
+""" + ("Filler sentence about the background of the problem and its history. " * 40) + """
+
+## 3 Method
+
+Our network predicts a pointmap per view. The baseline of Smith et al. fails when views are sparse, whereas ours is unaffected.
+""" + ("Filler sentence describing the architecture in more detail than needed. " * 60) + """
+
+## 5 Experiments
+
+""" + ("We compare against several baselines on three benchmarks and report the numbers. " * 40) + """
+
+## 6 Limitations
+
+Our method does not model calibrated uncertainty, so its confidence scores cannot be trusted outside the training distribution.
+It also needs 24 GB of GPU memory for scenes with more than fifty views.
+
+## 7 Conclusion
+
+We presented a method for transparent surfaces. To address these limitations of earlier work we introduced a new loss.
+Extending it to dynamic scenes remains an open problem that we leave for future work.
+
+## References
+
+[1] Smith et al. A paper whose title says methods fail to generalise and remain limited.
+"""
+    out = pdf_extractor.open_problem_passages(paper)
+    assert "calibrated uncertainty" in out and "24 GB" in out and "dynamic scenes" in out
+    # What the introduction says earlier work could not do is this paper's motivation, and it solved it.
+    assert "transparent" not in out and "reflections" not in out and "Smith" not in out and "these limitations of earlier work" not in out
+    assert out.index("(6 Limitations)") < out.index("(7 Conclusion)")
+    assert pdf_extractor.open_problem_passages("# T\n\n## 1 Introduction\n\n" + "Prior work fails here and remains limited. " * 30) == ""
+
+    # A quote counts as evidence only if the words are really in the paper.
+    assert frontier._quote_found("does not model calibrated uncertainty", paper)
+    assert frontier._quote_found("Our method does not model cali-\nbrated uncertainty, so its confidence scores cannot be trusted", paper.replace("calibrated", "cali brated"))
+    assert not frontier._quote_found("the method cannot run in real time on mobile devices", paper)
+
+
+def test_the_assessment_reads_full_text_limitations_and_how_papers_judge_each_other(db):
+    config.reset_cache()
+    wid = db.create_workspace("t", "pointmap regression", "", {})
+    ctx, _ = _ctx(db, FakeLLM(db), FakeSources(), wid, "gaps")
+    recs = [PaperRecord(title=f"Pointmap regression paper number {i} with a long title", abstract=f"Earlier methods fail on thing {i}. We fix thing {i}.",
+                        year=2021 + i, doi=f"10.5/q{i}", arxiv_id=f"2401.0000{i}" if i != 2 else "", source="arxiv") for i in range(5)]
+    pool = [(db.upsert_paper(r), r) for r in reversed(recs)]  # best-first order is not chronological
+    ids = [pid for pid, _ in reversed(pool)]
+    for pid in ids[:2]:
+        db.add_to_workspace(wid, pid, "seed", ctx.run_id, False)
+    db.add_edge(wid, ids[1], ids[0], ctx.run_id, False)
+    db.set_edge(wid, ids[1], ids[0], stance="contrasting", confidence=0.9, contexts=["Unlike [1], which breaks on wide baselines, we stay stable."])
+    pdf_extractor.markdown_path(ids[4]).write_text(
+        "# T\n\n## 1 Introduction\n\n" + "Earlier methods fail on thing four. " * 30 + "\n\n## 5 Limitations\n\nOur confidence head is not calibrated on out-of-distribution scenes.\n", "utf-8")
+    db.set_paper(ids[4], pdf_status="parsed")
+
+    # The newest papers are the ones fetched in full; one is already parsed and one has no PDF to fetch.
+    assert frontier.fulltext_targets(ctx, {"s": pool}) == [ids[3], ids[1], ids[0]]
+
+    listed = frontier._listed(pool)
+    assert [rec.year for _, rec in listed] == [2021, 2022, 2023, 2024, 2025]  # oldest first: later work reads as an answer to earlier work
+    text, meta = frontier._evidence(ctx, listed, {})
+    assert "(2025) — full text read" in text and "Our confidence head is not calibrated on out-of-distribution scenes." in text and "(2021) — abstract only" in text
+    assert meta[4]["fulltext"] and not meta[0]["fulltext"] and "thing four. Earlier" not in meta[4]["fulltext"]
+    assert frontier._citation_notes(ctx, listed) == "- [2] criticises [1]: “Unlike [1], which breaks on wide baselines, we stay stable.”"
+
+
 def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
     config.reset_cache()
     config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
@@ -422,8 +501,27 @@ def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
     assert all(s["open"] and s["key_papers"] for s in subs)
     assert [s["frontier_score"] for s in subs] == sorted((s["frontier_score"] for s in subs), reverse=True)
     assert {"type": "gaps_updated"} in events
-    assert {"frontier_decompose", "frontier_assess"} <= set(llm.calls)
-    assert not {"frontier_claims", "frontier_verify", "idea_critique"} & set(llm.calls)
+    assert {"frontier_decompose", "frontier_assess", "frontier_verify"} <= set(llm.calls)
+    assert not {"frontier_claims", "idea_critique"} & set(llm.calls)
+
+    # Every open point was checked by a search before being shown.
+    for s in subs:
+        points = {p["point"][:19]: p for p in s["open"]}
+        assert set(points) == {"Stub open aspect A.", "Stub open aspect B.", "Stub open aspect D,"}
+        assert all(p["check"]["status"] in ("open", "narrowed") and p["check"]["screened"] >= 3 and p["check"]["queries"] for p in s["open"])
+        # Still open as stated, with the paper's own words kept as evidence (and only because they are really in it).
+        a = points["Stub open aspect A."]
+        assert a["basis"] == "limitation" and a["grounded"] == "abstract" and a["quote"] and a["paper"]["title"]
+        assert _norm_text(a["quote"]) in _norm_text(next(r.abstract for r in sources.corpus.values() if r.title == a["paper"]["title"]))
+        assert points["Stub open aspect B."]["grounded"] == "set" and points["Stub open aspect B."]["paper"] is None
+        # Partly done elsewhere: narrowed to what is left, the original wording kept, the closest work named.
+        d = points["Stub open aspect D,"]
+        assert d["check"]["status"] == "narrowed" and "narrowed" in d["point"] and "partially done" in d["original"] and d["check"]["closest"]
+        # Already done elsewhere: not shown as a gap, kept on record with the paper that did it.
+        assert [r["point"] for r in s["ruled_out"]] == ["Stub open aspect C, already solved elsewhere."]
+        ruled = s["ruled_out"][0]
+        assert ruled["solved_by"]["title"] and ruled["solved_by"]["title"] != ruled["paper"]["title"]  # a paper never refutes its own limitation
+        assert not any("paper_id" in p or "solved_by" in p for p in s["open"])
 
     # The reader picks one open aspect and gets a study.
     sub = subs[0]
@@ -477,7 +575,7 @@ def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
     pack = study.context_pack(db, wid, sid, "full")
     text = pack["markdown"]
     assert pack["papers"] == len(rebuilt) and pack["approx_tokens"] > 200
-    for expected in (planned["gap"], sub["name"], "Still open", "My synthesis: the field under-tests long sequences.",
+    for expected in (planned["gap"], sub["name"], "Still open", "Checked and ruled out", "narrowed after a search", "My synthesis: the field under-tests long sequences.",
                      "My own note.", "My wording of the method.", "## Reading list", "How to use this brief"):
         assert expected in text, expected
     assert all(p["title"] in text for p in db.study_papers(sid))
