@@ -21,7 +21,7 @@ sys.path.insert(0, str(BACKEND / "tests"))
 _tmp = tempfile.mkdtemp(prefix="researchos-test-")
 os.environ["RESEARCHOS_DATA_DIR"] = _tmp
 
-from core import config, frontier, graph_auditor, pairing, pdf_extractor, pipeline, query_builder, study  # noqa: E402
+from core import config, frontier, graph_auditor, pairing, pdf_extractor, pipeline, query_builder, study, watch  # noqa: E402
 from core.db import Database  # noqa: E402
 from core.llm_client import LLMClient, LLMError, _Reply, extract_json  # noqa: E402
 from core.runtime import RunContext  # noqa: E402
@@ -776,9 +776,148 @@ def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
     report = asyncio.run(pipeline.run_update(ctx, {"skip_audit": True, "skip_extract": True}))
     flagged = [a for a in report.alerts if a.kind == "study_update"]
     assert flagged and flagged[0].study_id in (sid, whole) and flagged[0].paper_id
+    # ...and it is on that study's own "What's new" list, where it can be acted on.
+    news = study.study_out(db, wid, flagged[0].study_id)["watch"]["items"]
+    assert [(it["paper_id"], it["source"], it["state"], it["relation"]) for it in news] == [(flagged[0].paper_id, "update", "new", "relevant")]
 
     db.delete_study(wid, sid)
     assert db.get_study(wid, sid) is None and db.chat_messages(wid, sid) == [] and first in {p["id"] for p in db.workspace_papers(wid)}
+    config.update_settings({"run_budget_usd": 2.0, "max_pdf_papers": 20})
+
+
+def test_a_study_watches_its_gap_and_the_reader_decides_what_a_new_paper_means(db):
+    from core.discovery import SourceUnavailable
+
+    config.reset_cache()
+    config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
+    llm, sources = FakeLLM(db), FakeSources()
+    wid = db.create_workspace("t", "sparse autoencoders interpretability", "", {"max_seeds": 8, "max_nodes": 20})
+    ctx, _ = _ctx(db, llm, sources, wid, "build")
+    asyncio.run(pipeline.run_build(ctx, {"skip_audit": True, "skip_extract": True}))
+    ctx, _ = _ctx(db, llm, sources, wid, "gaps")
+    asyncio.run(pipeline.run_gaps(ctx, {}))
+    sub = db.subproblems(wid)[0]
+    points = {p["point"][:19]: p for p in sub["open"]}
+    gap = points["Stub open aspect A."]
+    sid = study.create(db, wid, sub["id"], gap["point"], None)
+
+    # The study knows what its gap rests on: who states it, the nearest solved aspect, how well it was checked.
+    w = study.study_out(db, wid, sid)["watch"]
+    assert (w["status"], w["enabled"], w["due"], w["items"], w["new_count"], w["suggested"]) == ("open", False, False, [], 0, None)
+    ev = w["evidence"]
+    assert ev["support"] == "corroborated" and ev["quote"] and ev["paper"]["title"] and len(ev["also_in"]) == 1
+    assert ev["near_solved"]["point"] == "Stub solved aspect, offline only." and ev["check"]["status"] == "open" and not ev["narrowed_to"]
+    assert study.study_out(db, wid, study.create(db, wid, None, "A topic typed by hand, with no scan behind it", None))["watch"]["evidence"] is None
+
+    # Nothing has been published since the study began: the check says so and pays for no model call.
+    def check(options=None):
+        ctx, events = _ctx(db, llm, sources, wid, "study_watch")
+        asyncio.run(pipeline.run_study_watch(ctx, options or {"study_id": sid}))
+        return events
+
+    check()
+    w = study.study_out(db, wid, sid)["watch"]
+    assert w["last_checked"] and w["last_result"]["ok"] and w["last_result"]["screened"] == 0 and w["items"] == []
+    assert "study_watch" not in llm.calls
+
+    # Four papers appear: one does the thing, one does half, one is a competitor, one is from another field.
+    today = date.today()
+
+    def publish(n, what, about="sparse autoencoders interpretability"):
+        sources.corpus[f"W{n}"] = PaperRecord(
+            title=f"{about.capitalize()} new paper {n} with a sufficiently long title", abstract=f"We study {about}. {what} Experiments and ablations follow.",
+            year=today.year, pub_date=today.isoformat(), openalex_id=f"W{n}", doi=f"10.1/p{n}", authors=[f"New{n} Person{n}"], source="openalex")
+
+    publish(901, "Our method closes this gap in the streaming case.")
+    publish(902, "We solve part of this gap, offline only.")
+    publish(903, "A different route to the same goal.")
+    publish(904, "This is an unrelated field that shares the words.", about="sparse autoencoders interpretability for seismology")
+    updated_before = db.get_study(wid, sid)["updated_at"]
+    events = check()
+    w = study.study_out(db, wid, sid)["watch"]
+    assert [(it["relation"], it["state"], it["source"]) for it in w["items"]] == [("solves", "new", "watch"), ("narrows", "new", "watch"), ("relevant", "new", "watch")]
+    assert w["new_count"] == 3 and w["suggested"] == "addressed" and w["status"] == "open"  # a proposal: the gap itself is untouched
+    assert w["last_result"]["screened"] == 4 and w["last_result"]["found"] == 3 and all(not it["on_plan"] and not it["in_map"] for it in w["items"])
+    assert {"type": "study_updated", "id": sid} in events and db.get_study(wid, sid)["updated_at"] == updated_before
+    prompt = llm.prompts["study_watch"]
+    assert gap["point"] in prompt and gap["quote"] in prompt and "The closest thing already solved" in prompt and "Stub solved aspect, offline only" in prompt
+    assert next(study.summary_out(s) for s in db.list_studies(wid) if s["id"] == sid)["watch"] == {
+        "enabled": False, "last_checked": w["last_checked"], "due": False, "status": "open", "suggested": "addressed", "new_count": 3}
+
+    # The next check reads nothing twice.
+    calls = llm.calls.count("study_watch")
+    check()
+    assert llm.calls.count("study_watch") == calls and len(study.study_out(db, wid, sid)["watch"]["items"]) == 3
+
+    # The reader decides. Dismissing the claimed solution leaves "narrowed" as the open proposal.
+    solves, narrows, relevant = w["items"]
+    assert watch.set_item(db, wid, sid, solves["id"], "dismiss")["state"] == "dismissed"
+    assert study.study_out(db, wid, sid)["watch"]["suggested"] == "narrowed"
+    watch.set_item(db, wid, sid, narrows["id"], "accept")
+    w = study.study_out(db, wid, sid)["watch"]
+    assert w["status"] == "narrowed" and w["suggested"] is None and w["new_count"] == 1
+    assert w["status_reason"]["paper"]["title"] == narrows["title"] and "streaming is still open" in w["status_reason"]["note"]
+    assert "**Status: narrowed**" in study.context_pack(db, wid, sid)["markdown"] and narrows["title"] in study.notebook_markdown(db, wid, sid)
+    assert watch.set_item(db, wid, sid, "nope", "dismiss") is None
+    # A later check tells the model what the reader already decided, and putting the gap back to open is one step.
+    publish(905, "A different route again.")
+    check()
+    assert "already considers the gap narrowed" in llm.prompts["study_watch"]
+    watch.set_watch(db, wid, sid, reopen=True)
+    w = study.study_out(db, wid, sid)["watch"]
+    assert w["status"] == "open" and w["status_reason"] is None and next(it for it in w["items"] if it["id"] == narrows["id"])["state"] == "added"
+
+    # Daily checks: only for studies that asked for them, once a day, and a failed try is repeated sooner.
+    assert not any(watch.is_due(watch.state(s)) for s in db.list_studies(wid))
+    watch.set_watch(db, wid, sid, enabled=True)
+    assert not watch.is_due(watch.state(db.get_study(wid, sid)))  # checked a moment ago
+
+    def backdate(**fields):
+        st = db.get_study(wid, sid)
+        db.update_study(sid, touch=False, data={**st["data"], "watch": {**st["data"]["watch"], **fields}})
+
+    two_days_ago = (today - timedelta(days=2)).isoformat() + "T08:00:00Z"
+    backdate(last_checked=two_days_ago, last_attempt=two_days_ago)
+    assert watch.is_due(watch.state(db.get_study(wid, sid)))
+
+    class Down(FakeSources):
+        _arxiv_failures = 3
+
+        async def oa_search(self, *a, **k):
+            raise SourceUnavailable("OpenAlex request failed (HTTP 503)")
+
+    working, sources = sources, Down()
+    with pytest.raises(pipeline.PipelineError, match="could not reach the paper indexes"):
+        check({})
+    w = study.study_out(db, wid, sid)["watch"]
+    assert w["last_checked"] == two_days_ago and not w["last_result"]["ok"] and set(w["last_result"]["trouble"]) == {"openalex_down", "arxiv_down"}
+    assert not w["due"]  # tried a moment ago: again in an hour, not in a loop
+    backdate(last_attempt=two_days_ago)
+    sources = working
+    check({})
+    w = study.study_out(db, wid, sid)["watch"]
+    assert w["last_checked"] != two_days_ago and w["last_result"]["ok"] and not w["due"]
+
+    # A re-check of the scan that rules the gap out, or narrows it, reaches the study that was started from it.
+    inferred = points["Stub open aspect B."]
+    other = study.create(db, wid, sub["id"], inferred["point"], None)
+    narrowed = next(p for p in sub["open"] if p.get("original"))  # aspect D, reworded by its check
+    third = study.create(db, wid, sub["id"], narrowed["original"], None)
+    ev = study.study_out(db, wid, third)["watch"]["evidence"]
+    assert ev["narrowed_to"] == narrowed["point"] and ev["check"]["status"] == "narrowed"
+    live = db.subproblems(wid)[0]
+    solver = db.workspace_papers(wid)[0]
+    live["open"] = [p for p in live["open"] if p["point"] != inferred["point"]]
+    live["ruled_out"].append({"point": inferred["point"], "paper": None, "basis": "assumption", "note": "Found on re-check.",
+                              "solved_by": {"title": solver["title"], "year": solver["year"], "url": "", "source": "workspace", "paper_id": solver["id"], "overlap": "Does exactly this."}})
+    db.save_subproblem(wid, live)
+    ctx, events = _ctx(db, llm, sources, wid, "recheck")
+    assert watch.sync_all_with_scan(ctx) == 2 and watch.sync_all_with_scan(ctx) == 0
+    from_scan = study.study_out(db, wid, other)["watch"]
+    assert [(it["relation"], it["source"], it["paper_id"], it["note"], it["in_map"]) for it in from_scan["items"]] == [("solves", "scan", solver["id"], "Does exactly this.", True)]
+    assert from_scan["suggested"] == "addressed" and {"type": "study_updated", "id": other} in events
+    carried = study.study_out(db, wid, third)["watch"]["items"]
+    assert [(it["relation"], it["source"]) for it in carried] == [("narrows", "scan")] and narrowed["point"] in carried[0]["note"]
     config.update_settings({"run_budget_usd": 2.0, "max_pdf_papers": 20})
 
 
@@ -1079,6 +1218,29 @@ def test_study_routes_matrix_editing_and_exports_over_http():
         assert [m["content"] for m in c.get(f"{base}/chat?study_id={st['id']}").json()] == ["in the study"]
         assert [m["content"] for m in c.get(f"{base}/chat").json()] == ["in the workspace"]
         assert c.delete(f"{base}/chat?study_id={st['id']}").status_code == 204 and len(c.get(f"{base}/chat").json()) == 1
+
+        # What's new: a finding goes onto the reading plan or changes the gap, and only when the reader says so.
+        other = db.upsert_paper(PaperRecord(title="Long-Range Message Passing with Virtual Nodes", year=2026, doi="10.5/virtual",
+                                           authors=["Ada Example"], abstract="We add virtual nodes so that message passing reaches distant atoms in large molecules."))
+        watch.add_items(db, ws["id"], st["id"], [watch._item(db, other, {}, "narrows", "Covers molecules up to 200 atoms.", "watch"),
+                                                watch._item(db, None, {"title": "A paper the library does not hold", "year": 2026}, "relevant", "", "scan")])
+        got = c.get(sbase).json()["watch"]
+        assert got["new_count"] == 2 and got["suggested"] == "narrowed" and got["evidence"] is None
+        held, missing = (next(it for it in got["items"] if bool(it["paper_id"]) == want) for want in (True, False))
+        assert c.post(f"{sbase}/watch/items/{missing['id']}", json={"action": "add"}).status_code == 409
+        assert c.post(f"{sbase}/watch/items/nope", json={"action": "dismiss"}).status_code == 404
+        assert c.post(f"{sbase}/watch/items/{held['id']}", json={"action": "explode"}).status_code == 422
+        after = c.post(f"{sbase}/watch/items/{held['id']}", json={"action": "accept"}).json()
+        assert after["watch"]["status"] == "narrowed" and after["watch"]["status_reason"]["paper"]["paper_id"] == other
+        on_plan = next(p for p in after["papers"] if p["paper_id"] == other)
+        assert on_plan["stage"] == "frontier" and on_plan["why"] == "Covers molecules up to 200 atoms."
+        assert next(it for it in after["watch"]["items"] if it["id"] == held["id"])["on_plan"]
+        assert c.post(f"{sbase}/watch/items/{missing['id']}", json={"action": "dismiss"}).json()["watch"]["new_count"] == 0
+        assert c.patch(f"{sbase}/watch", json={"reopen": True}).json()["watch"]["status"] == "open"
+        assert c.get(base).json()["studies_due"] == 0
+        assert c.patch(f"{sbase}/watch", json={"enabled": True}).json()["watch"]["due"]  # never checked: due at once
+        assert c.get(base).json()["studies_due"] == 1 and c.get(f"{base}/studies").json()[0]["watch"]["enabled"]
+        assert c.delete(f"{sbase}/papers/{other}").status_code == 200
 
         assert c.post(f"{base}/jobs", json={"kind": "study_plan", "options": {"study_id": "missing"}}).status_code == 200  # fails inside the job, reported on the socket
         assert c.delete(f"{sbase}/papers/{pid}").json()["papers"] == []

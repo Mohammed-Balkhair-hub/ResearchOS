@@ -148,6 +148,7 @@ const JOB_LABEL: Record<JobKind, string> = {
   critique: 'Stress test finished',
   study_plan: 'Reading plan ready',
   study_notes: 'Notes drafted',
+  study_watch: 'Checked for new work on your gap',
 };
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -349,6 +350,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }, 350);
   }, [reloadGraph]);
 
+  const autoWatchJob = useRef<string | null>(null);
+
   const handleEvent = useCallback(
     (wsId: string, event: ServerEvent) => {
       if (wsId !== currentIdRef.current) return;
@@ -362,10 +365,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         case 'job_done': {
           setJob(null);
           const { job: done } = event;
-          if (done.status === 'done') toast('success', JOB_LABEL[done.kind]);
+          // The daily check starts by itself: it reports in the study, not with a toast the reader did not ask for.
+          const quiet = done.id === autoWatchJob.current;
+          if (quiet) autoWatchJob.current = null;
+          else if (done.status === 'done') toast('success', JOB_LABEL[done.kind]);
           else if (done.status === 'cancelled') toast('info', 'Job cancelled.');
           else toast('error', done.error ? `Job failed: ${done.error}` : 'The job failed. See the log for details.');
-          if (done.kind === 'gaps' || done.kind === 'recheck') setVersions((v) => ({ ...v, frontier: v.frontier + 1 }));
+          if (done.kind === 'gaps' || done.kind === 'recheck') setVersions((v) => ({ ...v, frontier: v.frontier + 1, studies: v.studies + 1 }));
+          if (done.kind === 'study_watch' || done.kind === 'update') setVersions((v) => ({ ...v, studies: v.studies + 1 }));
           if (done.kind === 'critique') setVersions((v) => ({ ...v, critiques: v.critiques + 1 }));
           if (done.kind === 'study_plan' || done.kind === 'study_notes') setVersions((v) => ({ ...v, studies: v.studies + 1 }));
           if (done.kind === 'build' || done.kind === 'update' || done.kind === 'extract' || done.kind === 'study_plan') {
@@ -461,6 +468,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [reloadWorkspace, reportError, toast],
   );
+
+  // Studies with a daily check: run the ones that are due, once, a few seconds after the workspace
+  // is idle. The server decides what "due" means (a day since the last check, an hour since a failed
+  // try); this only asks. It re-asks every half hour so an app left open still checks each day.
+  const lastAutoWatch = useRef<Record<string, number>>({});
+  const studiesDue = workspace?.studies_due ?? 0;
+  useEffect(() => {
+    const id = currentId;
+    if (!id || conn.state !== 'ready' || job !== null || studiesDue === 0 || workspace?.id !== id) return;
+    if (Date.now() - (lastAutoWatch.current[id] ?? 0) < 10 * 60_000) return;
+    const timer = window.setTimeout(() => {
+      if (id !== currentIdRef.current) return;
+      lastAutoWatch.current[id] = Date.now();
+      api
+        .startJob(id, 'study_watch', {})
+        .then((started) => {
+          autoWatchJob.current = started.id;
+          if (id === currentIdRef.current) setJob(started.status === 'running' ? started : null);
+        })
+        .catch(() => undefined); // another device got there first, or the server is busy: try again later
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [currentId, conn.state, job, studiesDue, workspace?.id]);
+  useEffect(() => {
+    if (conn.state !== 'ready' || !currentId) return;
+    const timer = window.setInterval(() => void reloadWorkspace(), 30 * 60_000);
+    return () => window.clearInterval(timer);
+  }, [conn.state, currentId, reloadWorkspace]);
 
   const cancelJob = useCallback(async () => {
     const id = currentIdRef.current;

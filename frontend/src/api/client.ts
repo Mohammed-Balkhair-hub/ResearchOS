@@ -19,7 +19,7 @@ export type Stance = 'supporting' | 'contrasting' | 'extending' | 'mentioning';
 export type PaperRole = 'seed' | 'neighbor' | 'manual';
 export type PdfStatus = 'none' | 'parsed' | 'failed' | 'unavailable';
 /** 'gaps' is the frontier scan (sub-problems and their open aspects); 'recheck' runs only its checks again. */
-export type JobKind = 'build' | 'update' | 'extract' | 'audit' | 'gaps' | 'recheck' | 'critique' | 'study_plan' | 'study_notes';
+export type JobKind = 'build' | 'update' | 'extract' | 'audit' | 'gaps' | 'recheck' | 'critique' | 'study_plan' | 'study_notes' | 'study_watch';
 export type JobStatus = 'running' | 'done' | 'error' | 'cancelled';
 
 export interface TierModels {
@@ -159,6 +159,8 @@ export interface Workspace extends WorkspaceSummary {
   };
   /** Result of the most recent build/update. Null before the first run. */
   delta: DeltaReport | null;
+  /** Studies whose daily gap check is due. The app starts one 'study_watch' job for them. */
+  studies_due: number;
 }
 
 export interface StanceCounts {
@@ -476,6 +478,81 @@ export interface StudyPaper {
   added_by: 'plan' | 'user';
 }
 
+/** What a newly found paper means for the gap a study is about. */
+export type WatchRelation = 'solves' | 'narrows' | 'relevant';
+/** corroborated: at least two papers state it in their own words · single: one paper · inferred: no paper states it. */
+export type GapSupport = 'corroborated' | 'single' | 'inferred';
+/** Set only by the reader; the checks only propose. */
+export type GapStatus = 'open' | 'narrowed' | 'addressed';
+
+export interface WatchSummary {
+  /** Check this gap once a day while the app is open. */
+  enabled: boolean;
+  /** The last check that reached a paper index. */
+  last_checked: string | null;
+  due: boolean;
+  status: GapStatus;
+  /** What the unreviewed findings would make of the gap, if the reader agrees. */
+  suggested: 'narrowed' | 'addressed' | null;
+  /** Findings the reader has not ruled on yet. */
+  new_count: number;
+}
+
+export interface WatchItem {
+  id: string;
+  /** Null when the library does not hold the paper (a finding carried over from the scan by title). */
+  paper_id: string | null;
+  title: string;
+  year: number | null;
+  authors_short: string;
+  venue: string;
+  url: string;
+  pub_date: string;
+  relation: WatchRelation;
+  /** One sentence: what the paper does with respect to the gap. */
+  note: string;
+  /** 'watch': the study's own check · 'update': Check for New Papers · 'scan': a re-check of the frontier scan. */
+  source: 'watch' | 'update' | 'scan';
+  state: 'new' | 'added' | 'accepted' | 'dismissed';
+  found_at: string;
+  in_map: boolean;
+  on_plan: boolean;
+}
+
+/** What the gap rests on, from the frontier scan it was picked from. */
+export interface WatchEvidence {
+  support: GapSupport | null;
+  basis: OpenBasis | null;
+  quote: string;
+  paper: PriorWork | null;
+  also_in: (PriorWork & { quote?: string })[];
+  near_solved: { point: string; paper: PriorWork | null; differs: string } | null;
+  check: { status: string | null; screened: number; thin: boolean; note: string } | null;
+  /** Set when a re-check of the scan reworded the gap after the study began. */
+  narrowed_to: string;
+}
+
+export interface StudyWatch extends WatchSummary {
+  last_attempt: string | null;
+  last_result: {
+    at: string;
+    /** False when no paper index answered. */
+    ok: boolean;
+    /** Papers published on or after this date were looked at. */
+    since: string;
+    screened: number;
+    /** New papers this check did not get to; the next one reads them. */
+    left?: number;
+    found: number;
+    trouble: string[];
+    summary: string;
+  } | null;
+  /** Why the reader marked the gap narrowed or addressed. */
+  status_reason: { paper: PriorWork | null; note: string; at: string } | null;
+  items: WatchItem[];
+  evidence: WatchEvidence | null;
+}
+
 export interface StudySummary {
   id: string;
   title: string;
@@ -488,9 +565,11 @@ export interface StudySummary {
   planned: boolean;
   created_at: string;
   updated_at: string;
+  watch: WatchSummary;
 }
 
 export interface Study extends StudySummary {
+  watch: StudyWatch;
   /** The sub-problem's measured state when the study was created; null for a free-text study. */
   subproblem: Subproblem | null;
   papers: StudyPaper[];
@@ -631,7 +710,7 @@ export interface JobOptions {
   skip_extract?: boolean;
   /** build/update: skip the stance audit. */
   skip_audit?: boolean;
-  /** study_plan / study_notes: the study to work on. */
+  /** study_plan / study_notes: the study to work on. study_watch: the study to check; omit to check every study that is due. */
   study_id?: string;
 }
 
@@ -825,6 +904,16 @@ export const api = {
   updateStudy: (id: string, studyId: string, body: { title?: string; overview_note?: string }) =>
     patch<Study>(`/workspaces/${id}/studies/${studyId}`, body),
   deleteStudy: (id: string, studyId: string) => del<void>(`/workspaces/${id}/studies/${studyId}`),
+  /** Turn the daily gap check on or off, or put a gap marked narrowed/addressed back to open. */
+  updateStudyWatch: (id: string, studyId: string, body: { enabled?: boolean; reopen?: boolean }) =>
+    patch<Study>(`/workspaces/${id}/studies/${studyId}/watch`, body),
+  /** The reader's decision on one finding. 'accept' means it changes the gap (to `status`, or to what the finding claimed). */
+  actOnWatchItem: (
+    id: string,
+    studyId: string,
+    itemId: string,
+    body: { action: 'add' | 'dismiss' | 'restore' | 'accept'; status?: 'narrowed' | 'addressed' },
+  ) => post<Study>(`/workspaces/${id}/studies/${studyId}/watch/items/${itemId}`, body),
   updateStudyPaper: (
     id: string,
     studyId: string,

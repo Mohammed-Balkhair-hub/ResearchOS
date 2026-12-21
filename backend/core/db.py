@@ -685,15 +685,17 @@ class Database:
         )
         return [self._study_dict(r) for r in rows]
 
-    def update_study(self, sid: str, **fields: Any) -> None:
+    def update_study(self, sid: str, touch: bool = True, **fields: Any) -> None:
+        """`touch=False` leaves `updated_at` alone: a background check is not the reader working on the study."""
         cols, vals = [], []
         for key, value in fields.items():
             if key in ("data", "subproblem") and value is not None and not isinstance(value, str):
                 value = json.dumps(value)
             cols.append(f"{key}=?")
             vals.append(value)
-        cols.append("updated_at=?")
-        vals.append(now_iso())
+        if touch:
+            cols.append("updated_at=?")
+            vals.append(now_iso())
         self.execute(f"UPDATE studies SET {', '.join(cols)} WHERE id=?", (*vals, sid))
 
     def delete_study(self, wid: str, sid: str) -> None:

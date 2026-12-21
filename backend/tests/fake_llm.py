@@ -142,6 +142,20 @@ class FakeLLM(LLMClient):
                     "rationale": f"Stub: {len(chosen)} papers cover this niche.", "not_covered": "Stub: nothing on hardware."}
         if schema == "LLMStudyImpact":
             return {"items": [{"study_n": 1, "paper_n": 1, "relevant": True, "note": "Stub: bears on the gap."}]}
+        if schema == "LLMWatch":
+            # The test corpus says what each new paper does; anything else is worth a read at most twice.
+            items, plain = [], 0
+            for n, block in re.findall(r"^\[(\d+)\] (.*\n.*)", prompt, flags=re.M):
+                if "closes this gap" in block:
+                    items.append({"n": int(n), "relation": "solves", "note": "Stub: does what the gap says is missing."})
+                elif "part of this gap" in block:
+                    items.append({"n": int(n), "relation": "narrows", "note": "Stub: does the offline half; streaming is still open."})
+                elif "unrelated field" in block:
+                    items.append({"n": int(n), "relation": "unrelated", "note": ""})
+                elif plain < 2:
+                    plain += 1
+                    items.append({"n": int(n), "relation": "relevant", "note": "Stub: a new method aimed at the same goal."})
+            return {"items": items, "summary": f"Stub: {len(items)} of {len(nums)} new papers matter."}
         if schema == "LLMQueries":
             gap = re.search(r"<gap>(.*?)</gap>", prompt, re.S)
             if gap:  # study planning: stay on the reader's topic so live runs with the stub are meaningful

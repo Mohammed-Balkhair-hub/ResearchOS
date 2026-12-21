@@ -8,6 +8,20 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ### Added
 
+- **A study watches its gap.** Each study has a status line (still open, narrowed or addressed;
+  who states the gap; when it was last checked) and an **Updates** tab. *Check now* searches the
+  gap's own queries for papers published since the last check and reads each new abstract
+  against the gap: does it solve it, narrow it, or is it something to read. It takes about a
+  minute and never reads a paper twice. *Check daily* does the same once a day for the studies
+  you turn it on for, while the app is open.
+- **You decide what a new paper means.** Findings are proposals. Add a paper to the reading plan,
+  dismiss it, or confirm that it narrows or closes the gap; only that changes the gap's status,
+  the paper is kept as the reason, and the gap can be put back to open. The context brief and
+  the notebook export carry the status.
+- **One list per study.** Papers that *Check for New Papers* matches to a study, and the result
+  of a re-check of the frontier scan on the gap a study was started from, appear in that study's
+  Updates. Study cards and the Studies tab show how many findings are waiting.
+
 - **Re-check gaps.** Runs only the checks of a stored frontier scan again, in a couple of
   minutes, and keeps the scan. By default it covers the gaps whose check was weak or never ran;
   with none of those, every gap. It also works on scans made before gaps were checked.

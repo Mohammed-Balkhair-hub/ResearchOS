@@ -24,7 +24,7 @@ import re
 from collections import Counter
 from datetime import date, timedelta
 
-from . import config, discovery, graph_auditor, pdf_extractor, query_builder
+from . import config, discovery, graph_auditor, pdf_extractor, query_builder, watch
 from .db import Database
 from .discovery import Candidate, SourceUnavailable
 from .llm_client import BudgetExceeded, LLMError
@@ -73,6 +73,7 @@ def summary_out(row: dict) -> dict:
         "subproblem_name": (row["subproblem"] or {}).get("name", ""),
         "paper_count": row.get("paper_count", 0), "done_count": row.get("done_count", 0),
         "planned": bool(row["data"].get("planned")), "created_at": row["created_at"], "updated_at": row["updated_at"],
+        "watch": watch.summary(row),
     }
 
 
@@ -104,6 +105,7 @@ def study_out(db: Database, wid: str, sid: str) -> dict | None:
         "plan_rationale": data.get("plan_rationale", ""), "not_covered": data.get("not_covered", ""),
         "queries": data.get("queries", []), "candidates_considered": data.get("candidates_considered", 0),
         "overview_note": row["overview_note"] or "",
+        "watch": watch.watch_out(db, wid, row),
     }
 
 
@@ -331,7 +333,9 @@ async def build_plan(ctx: RunContext, study_id: str, fetch: bool = True) -> int:
     order = {stage: i for i, stage in enumerate(STAGES)}
     plan_items.sort(key=lambda item: order.get(item["stage"], len(STAGES)))
     db.set_study_plan(study_id, plan_items)
-    db.update_study(study_id, data={**study["data"], "planned": True, "plan_rationale": rationale, "not_covered": not_covered,
+    # The plan took minutes to build: write onto the study as it is now, not as it was at the start.
+    current = (db.get_study(wid, study_id) or study)["data"]
+    db.update_study(study_id, data={**current, "planned": True, "plan_rationale": rationale, "not_covered": not_covered,
                                     "queries": queries, "candidates_considered": len(pool)})
     ids = [item["paper_id"] for item in plan_items]
     added = sum(db.add_to_workspace(wid, pid, "neighbor", ctx.run_id, True, f"reading plan: {study['title']}") for pid in ids)
@@ -537,6 +541,7 @@ def context_pack(db: Database, wid: str, sid: str, detail: str = "full") -> dict
         "sub-field around it, the papers that matter and what each one shows. Facts under “Extracted facts” were read from the "
         "papers by a model and may contain errors; “My notes” are the researcher's own.", "",
         "## The gap", "", study["gap"], "",
+        *([watch.status_line(study), ""] if watch.status_line(study) else []),
         f"Field of the wider literature map: {ws.get('query', '')}", "",
     ]
     out += _subproblem_section(study["subproblem"])
@@ -591,6 +596,8 @@ def notebook_markdown(db: Database, wid: str, sid: str) -> str | None:
     done = sum(p["read_status"] == "done" for p in papers)
     out = [f"# {study['title']}", "", f"*Study notebook · exported from ResearchOS on {date.today().isoformat()} · {done} of {len(papers)} papers read*", "",
            "## The gap", "", study["gap"], ""]
+    if watch.status_line(study):
+        out += [watch.status_line(study), ""]
     out += _subproblem_section(study["subproblem"])
     out += ["## Synthesis", "", study["overview_note"].strip() or "*No synthesis notes yet.*", ""]
 
@@ -691,6 +698,11 @@ async def impact_alerts(ctx: RunContext, new_paper_ids: list[str]) -> list[Delta
             for p, score in zip(papers, query_builder.lexical_relevance([s["gap"]], records)):
                 if score >= 0.55:
                     pairs.append((s, p, "Matches the vocabulary of this gap."))
+    # The same findings go to each study's own "What's new" list, where they can be acted on.
+    for s in studies:
+        mine = [watch._item(db, p["id"], {"title": p["title"]}, "relevant", note, "update") for st, p, note in pairs if st["id"] == s["id"]]
+        if mine and watch.add_items(db, wid, s["id"], mine):
+            ctx.emit({"type": "study_updated", "id": s["id"]})
     return [
         DeltaAlert(severity="medium", kind="study_update", title=f"New paper for your study “{s['title']}”",
                    detail=f"“{p['title']}”. {note}".strip(), paper_id=p["id"], study_id=s["id"])

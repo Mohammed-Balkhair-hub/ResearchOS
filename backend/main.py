@@ -20,7 +20,7 @@ import sys
 import traceback
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import uvicorn
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket
@@ -32,7 +32,7 @@ BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from core import config, graph_auditor, pairing, pdf_extractor, pipeline, study, synthesis_agents  # noqa: E402
+from core import config, graph_auditor, pairing, pdf_extractor, pipeline, study, synthesis_agents, watch  # noqa: E402
 from core.db import Database, new_id, now_iso  # noqa: E402
 from core.discovery import Sources, SourceUnavailable  # noqa: E402
 from core.llm_client import LLMClient, LLMError  # noqa: E402
@@ -217,6 +217,16 @@ class StudyPatch(BaseModel):
     overview_note: str | None = Field(default=None, max_length=400_000)
 
 
+class WatchPatch(BaseModel):
+    enabled: bool | None = None
+    reopen: bool = False
+
+
+class WatchItemAction(BaseModel):
+    action: Literal["add", "dismiss", "restore", "accept"]
+    status: Literal["narrowed", "addressed"] | None = None
+
+
 class StudyPaperPatch(BaseModel):
     status: str | None = None
     note: str | None = Field(default=None, max_length=400_000)
@@ -346,6 +356,8 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
             "queries": ws["queries"],
             "stats": db().workspace_stats(wid),
             "delta": ws["delta"],
+            # Studies whose daily check is due: the app starts one 'study_watch' job for them.
+            "studies_due": sum(watch.is_due(watch.state(s)) for s in db().list_studies(wid)),
         }
 
     def node_out(p: dict, stance: dict[str, dict[str, int]], rows: set[str]) -> dict:
@@ -858,7 +870,12 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
             if rec is None:
                 raise HTTPException(404, "No paper found for that DOI, arXiv ID or title.")
             pid = db().upsert_paper(rec)
-        db().add_study_paper(sid, pid, why="Added by hand.")
+        await put_on_plan(wid, sid, pid, "Added by hand.")
+        study_changed(wid, sid)
+        return study_or_404(wid, sid)
+
+    async def put_on_plan(wid: str, sid: str, pid: str, why: str, stage: str = "context") -> None:
+        db().add_study_paper(sid, pid, stage=stage, why=why)
         if db().add_to_workspace(wid, pid, "manual", "manual", False, "added to a study") and not jobs().info(wid):
             sources = Sources()
             try:
@@ -868,6 +885,27 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
             finally:
                 await sources.aclose()
             app.state.hub.publish(wid, {"type": "graph_updated"})
+
+    @app.patch("/api/workspaces/{wid}/studies/{sid}/watch")
+    async def patch_watch(wid: str, sid: str, body: WatchPatch) -> dict:
+        """Turn the daily check on or off, or put a gap the reader marked narrowed or addressed back to open."""
+        study_or_404(wid, sid)
+        watch.set_watch(db(), wid, sid, enabled=body.enabled, reopen=body.reopen)
+        study_changed(wid, sid)
+        return study_or_404(wid, sid)
+
+    @app.post("/api/workspaces/{wid}/studies/{sid}/watch/items/{item_id}")
+    async def act_on_watch_item(wid: str, sid: str, item_id: str, body: WatchItemAction) -> dict:
+        """The reader's decision on one finding: onto the reading plan, dismissed, or it changes the gap."""
+        current = study_or_404(wid, sid)
+        item = next((it for it in current["watch"]["items"] if it["id"] == item_id), None)
+        if item is None:
+            raise HTTPException(404, "That finding is no longer on the list.")
+        if body.action in ("add", "accept"):
+            if not item.get("paper_id") or not db().get_paper(item["paper_id"]):
+                raise HTTPException(409, "This paper is not in the library, so it cannot go on the reading plan. Add it by its DOI or arXiv ID instead.")
+            await put_on_plan(wid, sid, item["paper_id"], item.get("note") or "Found by the gap check.", stage="frontier")
+        watch.set_item(db(), wid, sid, item_id, body.action, body.status)
         study_changed(wid, sid)
         return study_or_404(wid, sid)
 

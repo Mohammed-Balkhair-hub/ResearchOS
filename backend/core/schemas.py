@@ -18,7 +18,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 Stance = Literal["supporting", "contrasting", "extending", "mentioning"]
-JobKind = Literal["build", "update", "extract", "audit", "gaps", "recheck", "critique", "study_plan", "study_notes"]
+JobKind = Literal["build", "update", "extract", "audit", "gaps", "recheck", "critique", "study_plan", "study_notes", "study_watch"]
 
 
 # ───────────────────────────── Paper record ─────────────────────────────
@@ -532,3 +532,29 @@ class LLMStudyImpactItem(BaseModel):
 
 class LLMStudyImpact(BaseModel):
     items: list[LLMStudyImpactItem] = Field(default_factory=list)
+
+
+WatchRelation = Literal["solves", "narrows", "relevant", "unrelated"]
+
+
+class LLMWatchItem(BaseModel):
+    n: int = Field(description="Number of the paper in the list")
+    relation: WatchRelation = "unrelated"
+    note: str = Field(default="", description="One sentence: exactly what this paper does with respect to the gap, and for 'narrows' what is still not done")
+
+    @field_validator("relation", mode="before")
+    @classmethod
+    def _known_relation(cls, v: object) -> str:
+        v = str(v or "").strip().lower()
+        if v.startswith(("solve", "address", "close")):
+            return "solves"
+        if v.startswith(("narrow", "partial")):
+            return "narrows"
+        return "relevant" if v.startswith("relevan") else "unrelated"
+
+
+class LLMWatch(BaseModel):
+    """What newly published papers mean for one gap a researcher is working on."""
+
+    items: list[LLMWatchItem] = Field(default_factory=list, description="Only the papers that are not unrelated")
+    summary: str = Field(default="", description="One sentence: what changed for this gap, or that nothing did")

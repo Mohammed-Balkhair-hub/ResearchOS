@@ -123,6 +123,18 @@ Choose an open aspect (or type your own topic) and ResearchOS builds a study for
 - **Notes.** One note per paper plus a synthesis, all in one place. *Draft notes with AI* writes a scaffold from the full text and appends it below what you wrote.
 - **Hand-off.** *Copy context for another assistant* assembles the gap, the sub-problem's measured state, the reading list, the extracted facts for each paper, your notes and the disagreements between the papers into one Markdown brief. The notebook export gives the same material organised for reading.
 
+### Watching a gap while you work on it
+
+A scan answers "what is open in this field?". Once you have picked a gap, the question becomes "has anything happened to mine?", and a study answers it without repeating the scan ([`watch.py`](backend/core/watch.py)):
+
+- **Status line.** Under the gap, the study shows where it stands (still open, narrowed, addressed), what it rests on (how many papers state it, or that it was inferred) and when it was last checked for new work.
+- **Check now.** Searches the gap's own queries on OpenAlex and arXiv for papers published since the last check, minus thirty days because indexes list a paper late. It drops what the study has already judged or already has on its reading plan, then reads up to 24 new abstracts against the gap in one model call: does the paper *solve* the gap, *narrow* it, is it *relevant* reading, or is it unrelated. About a minute. No paper is read twice.
+- **Check daily.** A switch per study. While the app is open, a study that has it on is checked once a day; a check that could not reach any index is tried again an hour later. It starts quietly and reports in the study.
+- **Updates.** The findings, grouped by what they mean for the gap, each with one sentence on what the paper does. You add a paper to the reading plan, dismiss it, or confirm that it narrows or closes the gap. New papers that *Check for New Papers* matches to a study, and verdicts from a re-check of the frontier scan on the gap the study was started from, land on the same list.
+- **Nothing changes the gap but you.** A finding is a proposal ("possibly addressed, review"). The status changes only when you confirm it, the paper is kept as the reason, and you can put the gap back to open. The context brief and the notebook export carry the status.
+
+A check is as good as the search behind it: it matches words, so a paper that solves the gap in another community's vocabulary can be missed, and it reads abstracts, not full texts. Treat "nothing new" as "nothing found".
+
 ### The incremental update
 
 *Check for New Papers* runs the same stages restricted to what is new:
@@ -190,7 +202,7 @@ Both bundle the Python backend and the built frontend with PyInstaller; [`packag
 .venv/bin/python -m pytest backend/tests -q
 ```
 
-The suite is offline: no network, no API keys. It covers identifier cleaning and deduplication, query interpretation, PageRank, citation-sentence extraction, chunking and full-text search, settings masking, structured-output retry with caching and billing, the budget guard, a full build → update → update cycle that proves repeat runs make no paid calls, the frontier scan, a study from reading plan to context brief, device pairing, and the HTTP access guard. `test_providers.py` points the real Gemini, OpenAI and Anthropic SDKs at a local mock of each vendor's API.
+The suite is offline: no network, no API keys. It covers identifier cleaning and deduplication, query interpretation, PageRank, citation-sentence extraction, chunking and full-text search, settings masking, structured-output retry with caching and billing, the budget guard, a full build → update → update cycle that proves repeat runs make no paid calls, the frontier scan, a study from reading plan to context brief, the gap watch and the decisions on its findings, device pairing, and the HTTP access guard. `test_providers.py` points the real Gemini, OpenAI and Anthropic SDKs at a local mock of each vendor's API.
 
 ## Repository layout
 
@@ -208,9 +220,10 @@ backend/
     pdf_extractor.py      PDF download, Markdown, chunking, matrix extraction
     frontier.py           sub-problems, maturity, open aspects grounded in full text and checked by search
     study.py              reading plans, note drafts, context brief and notebook export
+    watch.py              per-study check for new work on its gap, the findings list, the gap's status
     synthesis_agents.py   grounded chat and tutor, adversarial critique, live prior-work search
     pairing.py            one-time codes and per-device tokens for iPad access
-    pipeline.py           build / update / extract / audit / gaps / recheck / critique jobs, Delta Impact report
+    pipeline.py           build / update / extract / audit / gaps / recheck / critique / study jobs, Delta Impact report
   tests/
 frontend/
   src/api/client.ts       typed REST + WebSocket + SSE client (the frontend/backend contract)

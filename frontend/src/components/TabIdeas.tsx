@@ -93,9 +93,10 @@ export default function TabIdeas() {
     </EmptyState>
   );
 
-  const tabs: { id: Section; label: string; short: string; icon: typeof Radar; count?: number }[] = [
+  const fresh = (studies ?? []).reduce((n, st) => n + st.watch.new_count, 0);
+  const tabs: { id: Section; label: string; short: string; icon: typeof Radar; count?: number; fresh?: number }[] = [
     { id: 'frontier', label: 'Frontier', short: 'Frontier', icon: Radar },
-    { id: 'studies', label: 'Studies', short: 'Studies', icon: BookOpenCheck, count: studies?.length },
+    { id: 'studies', label: 'Studies', short: 'Studies', icon: BookOpenCheck, count: studies?.length, fresh },
     { id: 'stress', label: 'Stress-test my idea', short: 'Stress-test', icon: Swords },
   ];
 
@@ -120,7 +121,13 @@ export default function TabIdeas() {
                   <Icon size={15} className="shrink-0" aria-hidden="true" />
                   <span className="truncate sm:hidden">{t.short}</span>
                   <span className="hidden truncate sm:inline">{t.label}</span>
-                  {t.count ? <span className="badge bg-surface-alt text-ink-2">{t.count}</span> : null}
+                  {t.count ? <span className={`badge bg-surface-alt text-ink-2 ${t.fresh ? 'hidden sm:inline-flex' : ''}`}>{t.count}</span> : null}
+                  {t.fresh ? (
+                    <span className="badge shrink-0 bg-accent text-accent-ink" title="New papers for the gaps you are studying" aria-label={`${t.fresh} new`}>
+                      {t.fresh}
+                      <span className="hidden sm:inline">new</span>
+                    </span>
+                  ) : null}
                 </button>
               );
             })}
@@ -180,6 +187,11 @@ function StudyCard({ study, onOpen }: { study: StudySummary; onOpen: () => void 
       <span className="mt-2 flex flex-wrap items-center gap-1.5">
         {study.subproblem_name && <span className="badge bg-surface-alt text-ink-2">{study.subproblem_name}</span>}
         {!study.planned && <span className="badge bg-gold/20 text-ink">No reading plan yet</span>}
+        {study.watch.status !== 'open' && <span className="badge bg-surface-alt text-ink">{study.watch.status === 'narrowed' ? 'Gap narrowed' : 'Gap addressed'}</span>}
+        {study.watch.suggested && (
+          <span className="badge bg-accent/25 text-ink">{study.watch.suggested === 'addressed' ? 'May be addressed' : 'May be narrower'} · review</span>
+        )}
+        {study.watch.new_count > 0 && <span className="badge bg-accent text-accent-ink">{study.watch.new_count} new</span>}
       </span>
       <span className="mt-auto block w-full pt-3">
         {study.planned ? (

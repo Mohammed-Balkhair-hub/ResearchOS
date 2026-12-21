@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from . import discovery, frontier, graph_auditor, pdf_extractor, study, synthesis_agents
+from . import discovery, frontier, graph_auditor, pdf_extractor, study, synthesis_agents, watch
 from .db import now_iso
 from .llm_client import LLMError
 from .runtime import RunContext
@@ -330,6 +330,9 @@ async def run_recheck(ctx: RunContext, options: dict) -> None:
         + (f" {weak} checks are still weak: the paper indexes returned too little. Add a free OpenAlex key in Settings or try again later." if weak else ""),
         "warn" if weak else "success",
     )
+    carried = watch.sync_all_with_scan(ctx)
+    if carried:
+        ctx.log(f"{carried} of these results concern a gap you are studying; see What's new in that study.")
 
 
 async def run_study_plan(ctx: RunContext, options: dict) -> None:
@@ -348,6 +351,27 @@ async def run_study_notes(ctx: RunContext, options: dict) -> None:
         raise PipelineError("Drafting notes needs an LLM API key. Add one in Settings.")
     count = await study.draft_notes(ctx, study_id, options.get("paper_ids"))
     ctx.log(f"Drafted notes for {count} paper{'s' if count != 1 else ''}.", "success")
+
+
+async def run_study_watch(ctx: RunContext, options: dict) -> None:
+    """What has been published on a study's gap since the last check. One study, or every study that is due."""
+    study_id = options.get("study_id") or None
+    if study_id and not ctx.db.get_study(ctx.wid, study_id):
+        raise PipelineError("Study not found.")
+    stats = await watch.run(ctx, study_id)
+    if not stats["studies"]:
+        ctx.log("No study is due for a check.")
+        return
+    which = "This gap" if study_id else f"{stats['studies']} stud{'y' if stats['studies'] == 1 else 'ies'}"
+    trouble = watch.trouble_text(stats["trouble"])
+    if stats["failed"] == stats["studies"]:
+        raise PipelineError(f"The check could not reach the paper indexes ({trouble or 'no answer'}). Nothing was changed; try again later.")
+    ctx.log(
+        f"{which} checked: {stats['screened']} new paper{'s' if stats['screened'] != 1 else ''} read, "
+        + (f"{stats['found']} worth your attention." if stats["found"] else "nothing that changes the gap.")
+        + (f" {trouble[0].upper()}{trouble[1:]}, so the search was narrower than usual." if trouble else ""),
+        "success" if stats["found"] else "info",
+    )
 
 
 async def run_critique(ctx: RunContext, options: dict) -> None:
@@ -370,4 +394,5 @@ HANDLERS = {
     "critique": run_critique,
     "study_plan": run_study_plan,
     "study_notes": run_study_notes,
+    "study_watch": run_study_watch,
 }

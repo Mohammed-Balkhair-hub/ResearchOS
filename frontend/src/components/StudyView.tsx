@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, GraduationCap, ListChecks, NotebookPen, Pencil, TableProperties } from 'lucide-react';
-import { ApiError, api, type ChatMessage, type ReadingStatus, type Study, type StudyPaper } from '../api/client';
+import { ArrowLeft, GraduationCap, ListChecks, NotebookPen, Pencil, Radar, TableProperties } from 'lucide-react';
+import { ApiError, api, type ChatMessage, type ReadingStatus, type Study, type StudyPaper, type WatchItem } from '../api/client';
 import { errorMessage } from '../lib/format';
 import { useApp } from '../lib/store';
 import { ErrorState, LoadingState, ProgressBar } from '../lib/ui';
@@ -9,12 +9,14 @@ import ReadingPlan from './study/ReadingPlan';
 import { ContextButton, StudyMenu } from './study/StudyActions';
 import StudyChat, { type ExplainRequest } from './study/StudyChat';
 import StudyNotes from './study/StudyNotes';
+import StudyUpdates, { GapStatusLine, type ItemAction } from './study/StudyUpdates';
 import TabMatrix from './TabMatrix';
 
-type SubTab = 'plan' | 'matrix' | 'notes' | 'chat';
+type SubTab = 'plan' | 'updates' | 'matrix' | 'notes' | 'chat';
 
-const SUBTABS: { id: SubTab; label: string; icon: typeof ListChecks }[] = [
-  { id: 'plan', label: 'Reading plan', icon: ListChecks },
+const SUBTABS: { id: SubTab; label: string; short?: string; icon: typeof ListChecks }[] = [
+  { id: 'plan', label: 'Reading plan', short: 'Plan', icon: ListChecks },
+  { id: 'updates', label: 'Updates', icon: Radar },
   { id: 'matrix', label: 'Matrix', icon: TableProperties },
   { id: 'notes', label: 'Notes', icon: NotebookPen },
   { id: 'chat', label: 'Chat', icon: GraduationCap },
@@ -143,6 +145,42 @@ export default function StudyView({ studyId, onBack }: { studyId: string; onBack
     }
   };
 
+  const checkNow = () => void startJob('study_watch', { study_id: studyId });
+
+  const setDaily = async (enabled: boolean) => {
+    if (!currentId) return;
+    const before = studyRef.current;
+    setStudy((st) => (st ? { ...st, watch: { ...st.watch, enabled } } : st));
+    try {
+      setStudy(await api.updateStudyWatch(currentId, studyId, { enabled }));
+    } catch (err) {
+      setStudy(before);
+      reportError(err);
+    }
+  };
+
+  const reopenGap = async () => {
+    if (!currentId) return;
+    try {
+      setStudy(await api.updateStudyWatch(currentId, studyId, { reopen: true }));
+      toast('info', 'The gap is back to open.');
+    } catch (err) {
+      reportError(err);
+    }
+  };
+
+  /** The reader's decision on one finding. Only 'accept' changes the gap's status. */
+  const actOnItem = async (item: WatchItem, action: ItemAction, status?: 'narrowed' | 'addressed'): Promise<void> => {
+    if (!currentId) return;
+    try {
+      setStudy(await api.actOnWatchItem(currentId, studyId, item.id, { action, status }));
+      if (action === 'add') toast('success', 'Added to the reading plan under Recent advances.');
+      if (action === 'accept') toast('success', `Gap marked ${status ?? 'changed'}. The paper is on the reading plan.`);
+    } catch (err) {
+      reportError(err, 'That could not be saved');
+    }
+  };
+
   const saveToNotes = async (target: string, message: ChatMessage) => {
     const st = studyRef.current;
     if (!st) return;
@@ -234,6 +272,9 @@ export default function StudyView({ studyId, onBack }: { studyId: string; onBack
           </div>
         )}
         <div className={WIDE}>
+          <GapStatusLine study={study} onOpen={() => go('updates')} onCheck={checkNow} />
+        </div>
+        <div className={WIDE}>
           <div className="-mx-1.5 flex sm:-mx-4 sm:gap-1" role="tablist" aria-label="Study views">
             {SUBTABS.map((t) => {
               const Icon = t.icon;
@@ -245,12 +286,20 @@ export default function StudyView({ studyId, onBack }: { studyId: string; onBack
                   role="tab"
                   aria-selected={on}
                   onClick={() => go(t.id)}
-                  className={`tap-row flex min-h-[40px] min-w-0 flex-1 items-center justify-center gap-1.5 border-b-2 px-1.5 text-[13px] font-semibold sm:flex-none sm:px-4 ${
+                  aria-label={t.label}
+                  className={`tap-row flex min-h-[40px] min-w-0 flex-auto items-center justify-center gap-1.5 border-b-2 px-1.5 text-[13px] font-semibold sm:flex-none sm:px-4 ${
                     on ? 'border-accent text-ink' : 'border-transparent text-ink-2 hover:text-ink'
                   }`}
                 >
-                  <Icon size={15} className="shrink-0" aria-hidden="true" />
-                  <span className="truncate">{t.label}</span>
+                  {/* Five tabs on a phone: the words are worth more than the icons there. */}
+                  <Icon size={15} className="hidden shrink-0 sm:block" aria-hidden="true" />
+                  <span className="truncate sm:hidden">{t.short ?? t.label}</span>
+                  <span className="hidden truncate sm:inline">{t.label}</span>
+                  {t.id === 'updates' && study.watch.new_count > 0 && (
+                    <span className="badge shrink-0 bg-accent text-accent-ink" aria-label={`${study.watch.new_count} new`}>
+                      {study.watch.new_count}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -278,6 +327,14 @@ export default function StudyView({ studyId, onBack }: { studyId: string; onBack
             />
           </div>
         </div>
+
+        {visited.has('updates') && (
+          <div className="scroll-y absolute inset-0" hidden={tab !== 'updates'} style={{ paddingBottom: 'var(--sab)' }}>
+            <div className={`${WIDE} py-4`}>
+              <StudyUpdates study={study} onCheck={checkNow} onDaily={(enabled) => void setDaily(enabled)} onReopen={() => void reopenGap()} onAct={actOnItem} />
+            </div>
+          </div>
+        )}
 
         {visited.has('matrix') && (
           <div className="absolute inset-0" hidden={tab !== 'matrix'}>
