@@ -585,6 +585,55 @@ def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
     assert frontier._closest_solved("Consistent depth over minutes-long, super-long streaming videos", solved) is solved[0]
     assert frontier._closest_solved("Depth under glare and strong point light sources", solved) is None
 
+    # ── Re-checking a stored scan ──
+    # The paper indexes were down for two gaps; only those are checked again, and the rest is left alone.
+    stored, as_scanned = db.subproblems(wid), db.subproblems(wid)
+    assert all(s["pool_ids"] and s["search_trouble"] == [] for s in stored)
+    stored[0]["open"][0]["check"].update(thin=True, note="weak one")
+    stored[0]["open"][1]["check"].update(status="unchecked", note="never ran")
+    stored[1]["open"][0]["check"]["note"] = "left alone"
+    scanned_at = db.subproblems_updated_at(wid)
+    for s in stored:
+        db.save_subproblem(wid, s)
+    ctx, events = _ctx(db, llm, sources, wid, "recheck")
+    asyncio.run(pipeline.run_recheck(ctx, {}))
+    again = db.subproblems(wid)
+    assert {"type": "gaps_updated"} in events
+    assert [p["check"]["note"] for p in again[0]["open"][:2]] == ["Stub: nothing found does this."] * 2
+    assert not any(p["check"]["thin"] or p["check"]["status"] == "unchecked" for p in again[0]["open"])
+    assert again[1]["open"][0]["check"]["note"] == "left alone" and again[0]["rechecked_at"]
+    assert db.subproblems_updated_at(wid) == scanned_at  # the scan keeps its own date
+    assert [len(s["open"]) for s in again] == [len(s["open"]) for s in stored]
+
+    # With nothing weak left, a re-check covers every gap. When the indexes return nothing, it says why.
+    sources.oa_remaining_usd = 0.0
+    ctx, _ = _ctx(db, llm, sources, wid, "recheck")
+    asyncio.run(pipeline.run_recheck(ctx, {}))
+    starved = db.subproblems(wid)
+    assert all(p["check"]["thin"] for s in starved for p in s["open"])  # no search result came back, and the gap says so
+    assert all(s["search_trouble"] == ["openalex_budget"] for s in starved)
+    sources.oa_remaining_usd = 1.0
+
+    # A scan stored before pools and checks existed can be re-checked too: its papers are found by title.
+    legacy = db.subproblems(wid)
+    for s in legacy:
+        s.pop("pool_ids"), s.pop("search_trouble"), s.pop("ruled_out")
+        for item in s["solved"]:
+            item.pop("source_id")
+        for p in s["open"]:
+            for key in ("check", "source_id", "support", "queries", "basis", "near_solved"):
+                p.pop(key, None)
+        db.save_subproblem(wid, s)
+    ctx, _ = _ctx(db, llm, sources, wid, "recheck")
+    asyncio.run(pipeline.run_recheck(ctx, {}))
+    revived = db.subproblems(wid)
+    # (The stub's gap wording matches nothing in the corpus, so what these checks read is the scan's own papers, found again by title.)
+    assert all(p["check"]["status"] in ("open", "narrowed") and p["check"]["screened"] >= 8 and p["check"]["queries"] for s in revived for p in s["open"])
+    assert all("ruled_out" in s and all(item["source_id"] for item in s["solved"]) for s in revived)
+    for s in as_scanned:  # back to the scan as it was, for the rest of this walk-through
+        db.save_subproblem(wid, s)
+    subs = db.subproblems(wid)
+
     # The reader picks one open aspect and gets a study.
     sub = subs[0]
     sid = study.create(db, wid, sub["id"], sub["open"][0]["point"], None)

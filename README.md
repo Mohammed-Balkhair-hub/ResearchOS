@@ -209,7 +209,7 @@ backend/
     study.py              reading plans, note drafts, context brief and notebook export
     synthesis_agents.py   grounded chat and tutor, adversarial critique, live prior-work search
     pairing.py            one-time codes and per-device tokens for iPad access
-    pipeline.py           build / update / extract / audit / gaps / critique jobs, Delta Impact report
+    pipeline.py           build / update / extract / audit / gaps / recheck / critique jobs, Delta Impact report
   tests/
 frontend/
   src/api/client.ts       typed REST + WebSocket + SSE client (the frontend/backend contract)
@@ -225,6 +225,7 @@ docs/                     the download page (GitHub Pages)
 - Long papers are trimmed to about 80,000 characters (start and end) for matrix extraction; the log says how many were trimmed.
 - Scanned PDFs without a text layer are skipped. OCR is off by design.
 - arXiv allows one request every three seconds, so a reading plan takes a few minutes and a frontier scan, which also fetches papers and checks every open point, several.
+- When a paper index refuses or stops answering during a scan (OpenAlex's free daily allowance runs out quickly without a key), the checks can only read papers the scan already had. The Frontier screen says so at the top and offers **Re-check gaps**, which runs only the checks again and keeps the scan.
 - The check on a gap can only rule out what a keyword search finds. A gap marked "still open" means nothing among the papers screened does it, not that nothing exists. Points that rest on the whole set of papers (a shared assumption, an unexplored setting) are the model's reading of that set and deserve the most scrutiny.
 - Model output is not ground truth. The app shows its evidence (quotes, queries, papers read) so that you can check it.
 

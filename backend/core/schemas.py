@@ -18,7 +18,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 Stance = Literal["supporting", "contrasting", "extending", "mentioning"]
-JobKind = Literal["build", "update", "extract", "audit", "gaps", "critique", "study_plan", "study_notes"]
+JobKind = Literal["build", "update", "extract", "audit", "gaps", "recheck", "critique", "study_plan", "study_notes"]
 
 
 # ───────────────────────────── Paper record ─────────────────────────────

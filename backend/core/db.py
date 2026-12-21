@@ -359,6 +359,10 @@ class Database:
         row = self.one("SELECT * FROM papers WHERE id=?", (pid,))
         return self._paper_dict(row) if row else None
 
+    def paper_by_title(self, title: str) -> dict | None:
+        row = self.one("SELECT * FROM papers WHERE title=? LIMIT 1", (title,))
+        return self._paper_dict(row) if row else None
+
     def set_paper(self, pid: str, **fields: Any) -> None:
         if not fields:
             return

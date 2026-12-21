@@ -6,6 +6,15 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Re-check gaps.** Runs only the checks of a stored frontier scan again, in a couple of
+  minutes, and keeps the scan. By default it covers the gaps whose check was weak or never ran;
+  with none of those, every gap. It also works on scans made before gaps were checked.
+- **A warning when gaps were not really checked.** If a paper index refused or stopped answering
+  during the checks, the Frontier screen says how many gaps are affected and why (for example,
+  OpenAlex's free daily allowance was used up), with a shortcut to Settings and to the re-check.
+
 ### Changed
 
 - **Sub-problems stay inside the field.** Each sub-problem's search query now carries the word

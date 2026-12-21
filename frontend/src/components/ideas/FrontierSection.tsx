@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { BookOpenCheck, ChevronDown, CircleCheck, CircleHelp, Layers, PenLine, Radar, RefreshCw, Scissors, Sparkles } from 'lucide-react';
+import { BookOpenCheck, ChevronDown, CircleCheck, CircleHelp, Layers, PenLine, Radar, RefreshCw, Scissors, SearchCheck, Sparkles, TriangleAlert } from 'lucide-react';
 import { api, type FrontierData, type OpenBasis, type PriorWork, type RuledOutPoint, type StudySummary, type Subproblem, type SubproblemPoint } from '../../api/client';
 import { BRAND } from '../../theme/tokens';
 import { errorMessage, relTime, truncate } from '../../lib/format';
@@ -25,7 +25,7 @@ export default function FrontierSection({
   starting: string | null;
   needsKey: ReactNode;
 }) {
-  const { currentId, workspace, settings, versions, job, startJob, cancelJob, reportError, openStudy } = useApp();
+  const { currentId, workspace, settings, versions, job, startJob, cancelJob, reportError, openStudy, setSettingsOpen } = useApp();
   const [frontier, setFrontier] = useState<FrontierData | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,6 +52,7 @@ export default function FrontierSection({
   const llmReady = settings?.meta.llm_ready ?? true;
   const noPapers = (workspace?.paper_count ?? 0) === 0;
   const scanning = job?.kind === 'gaps';
+  const rechecking = job?.kind === 'recheck';
 
   if (error && !frontier) return <ErrorState title="Could not load the frontier" message={error} onRetry={() => void load()} />;
   if (!frontier) return <LoadingState label="Loading the frontier…" />;
@@ -62,6 +63,9 @@ export default function FrontierSection({
     <div className="space-y-4">
       {scanning && (
         <JobCard title="Scanning the frontier…" stage={job?.stage ?? ''} progress={job?.progress ?? 0} onCancel={() => void cancelJob()} />
+      )}
+      {rechecking && (
+        <JobCard title="Re-checking gaps against the literature…" stage={job?.stage ?? ''} progress={job?.progress ?? 0} onCancel={() => void cancelJob()} />
       )}
 
       {!scanned ? (
@@ -90,7 +94,7 @@ export default function FrontierSection({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="min-w-0 flex-1 text-[13px] leading-relaxed text-ink-2">
               {frontier.subproblems.some((sp) => sp.open.some((pt) => pt.check))
-                ? 'Each gap below was searched for existing work before it was shown. The scan does not write ideas: pick a gap and study it.'
+                ? 'Each gap was put through a search for existing work, and the note under it says what that search read. The scan does not write ideas: pick a gap and study it.'
                 : 'These gaps come from an earlier version of the scan and were not checked against the literature. Scan again to have each one verified.'}
             </p>
             {llmReady && (
@@ -100,11 +104,77 @@ export default function FrontierSection({
               </button>
             )}
           </div>
+          {!rechecking && !scanning && (
+            <CheckHealth frontier={frontier} canRun={llmReady && job === null} onRecheck={() => void startJob('recheck')} onOpenSettings={() => setSettingsOpen(true)} />
+          )}
           <FrontierPanel frontier={frontier} studies={studies} onStartStudy={onStartStudy} starting={starting} onOpenStudy={openStudy} />
         </>
       )}
 
       <OwnTopic onStartStudy={onStartStudy} busy={starting === 'own'} />
+    </div>
+  );
+}
+
+const TROUBLE: Record<string, string> = {
+  openalex_budget: "OpenAlex's free daily allowance was used up",
+  openalex_down: 'OpenAlex was not answering',
+  arxiv_down: 'arXiv was not answering',
+};
+
+/** Says so when gaps were not really checked: the checks ran, but the paper indexes gave them little or nothing to read. */
+function CheckHealth({
+  frontier,
+  canRun,
+  onRecheck,
+  onOpenSettings,
+}: {
+  frontier: FrontierData;
+  canRun: boolean;
+  onRecheck: () => void;
+  onOpenSettings: () => void;
+}) {
+  const points = frontier.subproblems.flatMap((sp) => sp.open);
+  // Scans from before 0.2.1 carry no check at all: those gaps count as unchecked too.
+  const weak = points.filter((pt) => !pt.check || pt.check.thin || pt.check.status === 'unchecked');
+  if (points.length === 0 || weak.length === 0) return null;
+  const trouble = [...new Set(frontier.subproblems.flatMap((sp) => sp.search_trouble ?? []))];
+  const most = weak.length * 2 >= points.length;
+  const budget = trouble.includes('openalex_budget');
+  return (
+    <div
+      className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-xl border p-3"
+      style={most ? { borderColor: `${BRAND.accent}99`, background: `${BRAND.accent}14` } : undefined}
+      role={most ? 'alert' : 'status'}
+    >
+      <TriangleAlert size={18} className="mt-0.5 shrink-0" style={{ color: BRAND.accentHover }} aria-hidden="true" />
+      <div className="min-w-[14rem] flex-1 text-[13px] leading-relaxed text-ink">
+        <p className="font-semibold">
+          {most
+            ? `${weak.length} of ${points.length} gaps were not really checked against the literature.`
+            : `${weak.length} of ${points.length} gaps have a weak check.`}
+        </p>
+        <p className="text-ink-2">
+          {trouble.length > 0
+            ? `${trouble.map((t) => TROUBLE[t] ?? t).join(' and ')} during the checks, so they could only read papers the scan already had.`
+            : points.some((pt) => !pt.check)
+              ? 'This scan was made before gaps were checked.'
+              : 'Their checks read too few papers to say much.'}{' '}
+          {budget && 'A free OpenAlex API key in Settings has its own daily allowance. '}
+          Re-checking runs only the checks again, in a couple of minutes, and keeps the scan.
+        </p>
+      </div>
+      <div className="flex shrink-0 flex-wrap gap-2">
+        {budget && (
+          <button type="button" className="btn btn-outline" onClick={onOpenSettings}>
+            Open Settings
+          </button>
+        )}
+        <button type="button" className={`btn ${most ? 'btn-accent' : 'btn-outline'}`} disabled={!canRun} onClick={onRecheck}>
+          <SearchCheck size={15} aria-hidden="true" />
+          Re-check {weak.length === points.length ? 'gaps' : `${weak.length} gap${weak.length === 1 ? '' : 's'}`}
+        </button>
+      </div>
     </div>
   );
 }
@@ -183,7 +253,10 @@ function SubproblemRow({
   const stage = STAGE[sub.stage] ?? STAGE.maturing;
   const size = sub.total_papers === null ? 'size unknown' : `${sub.total_papers.toLocaleString()} paper${sub.total_papers === 1 ? '' : 's'}`;
   const mine = studies.filter((st) => st.subproblem_name === sub.name);
-  const studyFor = (focus: string | null) => mine.find((st) => (focus === null ? st.gap !== '' && !sub.open.some((o) => o.point === st.gap) : st.gap === focus));
+  // A re-check can narrow a gap's wording; a study started on the earlier wording is still that gap's study.
+  const wordings = (pt: SubproblemPoint) => [pt.point, pt.original].filter(Boolean);
+  const studyFor = (pt: SubproblemPoint | null) =>
+    mine.find((st) => (pt === null ? st.gap !== '' && !sub.open.some((o) => wordings(o).includes(st.gap)) : wordings(pt).includes(st.gap)));
   const wholeStudy = studyFor(null);
   const busy = starting !== null;
   const shared = sub.open.filter((pt) => supportOf(pt) === 'corroborated');
@@ -191,7 +264,7 @@ function SubproblemRow({
   const inferred = sub.open.filter((pt) => supportOf(pt) === 'inferred');
   const graded = sub.open.some((pt) => pt.support);
   const gapItem = (pt: SubproblemPoint, i: number) => {
-    const existing = studyFor(pt.point);
+    const existing = studyFor(pt);
     const key = `${sub.id}:${pt.point}`;
     return (
       <li key={i} className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg border border-line p-2.5">

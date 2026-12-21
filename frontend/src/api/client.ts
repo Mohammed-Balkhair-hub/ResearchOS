@@ -18,8 +18,8 @@ export type Tier = 'lite' | 'reader' | 'workhorse' | 'reasoning';
 export type Stance = 'supporting' | 'contrasting' | 'extending' | 'mentioning';
 export type PaperRole = 'seed' | 'neighbor' | 'manual';
 export type PdfStatus = 'none' | 'parsed' | 'failed' | 'unavailable';
-/** 'gaps' is the frontier scan (sub-problems and their open aspects). */
-export type JobKind = 'build' | 'update' | 'extract' | 'audit' | 'gaps' | 'critique' | 'study_plan' | 'study_notes';
+/** 'gaps' is the frontier scan (sub-problems and their open aspects); 'recheck' runs only its checks again. */
+export type JobKind = 'build' | 'update' | 'extract' | 'audit' | 'gaps' | 'recheck' | 'critique' | 'study_plan' | 'study_notes';
 export type JobStatus = 'running' | 'done' | 'error' | 'cancelled';
 
 export interface TierModels {
@@ -419,6 +419,10 @@ export interface Subproblem {
   /** Open points that survived the check. */
   open: SubproblemPoint[];
   ruled_out?: RuledOutPoint[];
+  /** Why checks in this scan came back weak: which paper index refused or stopped answering. Empty when none did. */
+  search_trouble?: ('openalex_budget' | 'openalex_down' | 'arxiv_down')[];
+  /** When the checks were last run again on their own. */
+  rechecked_at?: string;
   /** How many papers the assessment saw, and for how many it had the full text. */
   evidence?: { papers: number; fulltext: number };
   key_papers: PriorWork[];

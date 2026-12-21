@@ -144,6 +144,7 @@ const JOB_LABEL: Record<JobKind, string> = {
   extract: 'Matrix extraction finished',
   audit: 'Citation audit finished',
   gaps: 'Frontier scan finished',
+  recheck: 'Gaps re-checked',
   critique: 'Stress test finished',
   study_plan: 'Reading plan ready',
   study_notes: 'Notes drafted',
@@ -364,7 +365,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (done.status === 'done') toast('success', JOB_LABEL[done.kind]);
           else if (done.status === 'cancelled') toast('info', 'Job cancelled.');
           else toast('error', done.error ? `Job failed: ${done.error}` : 'The job failed. See the log for details.');
-          if (done.kind === 'gaps') setVersions((v) => ({ ...v, frontier: v.frontier + 1 }));
+          if (done.kind === 'gaps' || done.kind === 'recheck') setVersions((v) => ({ ...v, frontier: v.frontier + 1 }));
           if (done.kind === 'critique') setVersions((v) => ({ ...v, critiques: v.critiques + 1 }));
           if (done.kind === 'study_plan' || done.kind === 'study_notes') setVersions((v) => ({ ...v, studies: v.studies + 1 }));
           if (done.kind === 'build' || done.kind === 'update' || done.kind === 'extract' || done.kind === 'study_plan') {

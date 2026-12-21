@@ -30,7 +30,7 @@ import re
 from datetime import date, timedelta
 
 from . import config, graph_auditor, pdf_extractor, query_builder
-from .db import Database, new_id
+from .db import Database, new_id, now_iso
 from .discovery import SourceUnavailable
 from .llm_client import BudgetExceeded, LLMError
 from .runtime import RunContext
@@ -432,7 +432,7 @@ async def assess(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]]
             solved_at: dict[int, dict] = {}  # position in the model's own list → the stored solved point
             for k, p in enumerate(result.solved, start=1):
                 if p.point.strip() and len(sub["solved"]) < 6:
-                    solved_at[k] = {"point": p.point.strip(), "paper": ref(p.n), "paper_id": listed[p.n - 1][0] if 1 <= p.n <= len(listed) else None}
+                    solved_at[k] = {"point": p.point.strip(), "paper": ref(p.n), "source_id": listed[p.n - 1][0] if 1 <= p.n <= len(listed) else None}
                     sub["solved"].append(solved_at[k])
 
             def stated(n: int, quote: str) -> tuple[str, str] | None:
@@ -471,13 +471,14 @@ async def assess(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]]
                     "near_solved": {"point": near["point"], "paper": near["paper"],
                                     "differs": p.differs.strip() if near is solved_at.get(p.solved_k) else ""} if near else None,
                     "queries": [" ".join(query_builder.tokenize(q)[:7]) for q in p.check_queries if q.strip()][:2],
-                    "paper_id": listed[n - 1][0] if voices else None,
+                    "source_id": listed[n - 1][0] if voices else None,
                     "check": {"status": "unchecked", "screened": 0, "note": "", "closest": [], "thin": False},
                 })
             # Strongest evidence first: said by several papers, said by one, said by none.
             sub["open"].sort(key=lambda pt: ("corroborated", "single", "inferred").index(pt["support"]))
             crowded = result.crowded
     sub["crowded"] = crowded
+    sub["pool_ids"] = [pid for pid, _ in pool[:40]]  # lets the checks be run again later without repeating the scan
     sub["key_papers"] = [_as_prior(ctx, pid, rec, in_map) for pid, rec in pool[:6]]
     sub["is_frontier"] = False
 
@@ -527,6 +528,9 @@ async def _search_solvers(ctx: RunContext, queries: list[str], since_year: int |
     src = ctx.sources
     budget_ok = bool(config.load_settings().openalex_api_key) or src.oa_remaining_usd is None or src.oa_remaining_usd > 0.03
     budget_ok = budget_ok and not getattr(src, "oa_disabled", False)
+    trouble: set[str] = ctx.notes.setdefault("search_trouble", set())
+    if not budget_ok:
+        trouble.add("openalex_budget")
     tasks = []
     if arxiv or not budget_ok:
         tasks.append(src.arxiv_search(queries[0], 12, any_term=True))
@@ -538,6 +542,7 @@ async def _search_solvers(ctx: RunContext, queries: list[str], since_year: int |
     def take(results: list) -> None:
         for res in results:
             if isinstance(res, SourceUnavailable):
+                trouble.add("openalex_budget" if "budget" in str(res).lower() else "openalex_down")
                 if not ctx.notes.get("verify_source_warned"):
                     ctx.notes["verify_source_warned"] = True
                     ctx.log(f"A paper index stopped answering during the checks, so some are thinner than they should be: {res}", "warn")
@@ -551,6 +556,8 @@ async def _search_solvers(ctx: RunContext, queries: list[str], since_year: int |
     if len(found) < 10:
         widened = [src.oa_search(q, 15, any_term=True) for q in queries[:2]] if budget_ok else [src.arxiv_search(q, 12, any_term=True) for q in queries[1:2]]
         take(await asyncio.gather(*widened, return_exceptions=True))
+    if getattr(src, "_arxiv_failures", 0) >= 3:
+        trouble.add("arxiv_down")
     return found
 
 
@@ -559,7 +566,8 @@ async def verify_point(ctx: RunContext, sub: dict, pt: dict, pool: list[tuple[st
     part of it is done). Returns the solving paper when the point turns out not to be open."""
     workspace = ctx.db.workspace_papers(ctx.wid, include_hidden=True)
     in_map = {p["id"] for p in workspace}
-    source_id = pt.get("paper_id")
+    source_id = pt.get("source_id")
+    source_title = (pt.get("paper") or {}).get("title")
     since = (pt.get("paper") or {}).get("year")
     queries = [q for q in pt.get("queries") or [] if q] or [" ".join(query_builder.tokenize(pt["point"])[:6])]
     origin = _BASIS_TEXT.get(pt.get("basis", ""), "reported for this sub-field")
@@ -574,23 +582,25 @@ async def verify_point(ctx: RunContext, sub: dict, pt: dict, pool: list[tuple[st
     # Papers behind the solved aspects that read most like this point (paper id → the aspect it is credited with).
     words = set(query_builder.tokenize(pt["point"])) - query_builder.STOPWORDS
     near = (pt.get("near_solved") or {}).get("point")
-    ranked_solved = sorted((item for item in sub["solved"] if item.get("paper_id")),
+    ranked_solved = sorted((item for item in sub["solved"] if item.get("source_id")),
                            key=lambda item: (item["point"] != near, -len(words & set(query_builder.tokenize(item["point"])))))
     claimed: dict[str, str] = {}
     for item in ranked_solved:
         if len(claimed) < 3:
-            claimed.setdefault(item["paper_id"], item["point"])
+            claimed.setdefault(item["source_id"], item["point"])
     external = 0  # candidates that came from a search, as opposed to papers the scan already had
     specific = pt.get("scope") == "specific"
     for round_no in (1, 2):
         found = await _search_solvers(ctx, queries, since, arxiv=round_no == 1)
-        external += sum(1 for pid in found if pid not in screened and pid != source_id)
+        found = {pid: rec for pid, rec in found.items() if pid != source_id and rec.title != source_title}  # a paper never refutes its own limitation
+        external += sum(1 for pid in found if pid not in screened)
         if round_no == 1:
             # The sub-problem's own literature and the map are where a solver is most likely to be
             # hiding, and they cost nothing to read. They also keep a check alive when an index is down.
             local = _rank_by_similarity(pt["point"], pool, 8) + _rank_by_similarity(pt["point"], [(p["id"], Database.to_record(p)) for p in workspace if not p["hidden"]], 6)
             for pid, rec in local:
-                found.setdefault(pid, rec)
+                if pid != source_id and rec.title != source_title:
+                    found.setdefault(pid, rec)
         fresh = [(pid, rec) for pid, rec in found.items() if pid not in screened and pid != source_id]
         # The scan's own "already solved" list is the first thing an open point must survive.
         first = [(pid, pool_records[pid]) for pid in claimed if pid in pool_records and pid not in screened and pid != source_id] if round_no == 1 else []
@@ -654,13 +664,15 @@ async def verify_point(ctx: RunContext, sub: dict, pt: dict, pool: list[tuple[st
     return solved_by
 
 
-async def verify(ctx: RunContext, subs: list[dict], pools: dict[str, list[tuple[str, PaperRecord]]]) -> dict:
-    """Check every open point of every sub-problem; move the ones that are already solved to `ruled_out`."""
-    stats = {"checked": 0, "narrowed": 0, "ruled_out": 0, "unchecked": 0, "thin": 0}
+async def verify(ctx: RunContext, subs: list[dict], pools: dict[str, list[tuple[str, PaperRecord]]],
+                 selected=lambda pt: True, progress: tuple[float, float] = (0.55, 0.88)) -> dict:
+    """Check the selected open points of every sub-problem; move the ones that are already solved to `ruled_out`."""
+    stats = {"checked": 0, "narrowed": 0, "ruled_out": 0, "unchecked": 0, "thin": 0, "points": 0}
     gate = asyncio.Semaphore(6)
     out_of_budget = False
-    total = sum(len(s["open"]) for s in subs)
+    todo = [(s, pt) for s in subs for pt in s["open"] if selected(pt)]
     done = 0
+    ctx.notes["search_trouble"] = set()
 
     async def one(sub: dict, pt: dict) -> None:
         nonlocal out_of_budget, done
@@ -677,16 +689,19 @@ async def verify(ctx: RunContext, subs: list[dict], pools: dict[str, list[tuple[
             else:
                 pt["check"].update(status="unchecked", note="Not checked: the run reached its spending limit.")
             pt["solved_by"] = solved_by
+            pt["checked_now"] = True
             done += 1
-            if total:
-                ctx.progress("Checking each open point against the literature", 0.55 + 0.33 * done / total)
+            ctx.progress("Checking each open point against the literature", progress[0] + (progress[1] - progress[0]) * done / len(todo))
 
-    await asyncio.gather(*(one(s, pt) for s in subs for pt in s["open"]))
+    await asyncio.gather(*(one(s, pt) for s, pt in todo))
+    stats["points"] = len(todo)
     for s in subs:
         kept = []
         for pt in s["open"]:
             solved_by = pt.pop("solved_by", None)
-            pt.pop("paper_id", None)
+            if not pt.pop("checked_now", False):
+                kept.append(pt)
+                continue
             if pt.get("near_solved") and solved_by and solved_by["title"] == (pt["near_solved"]["paper"] or {}).get("title"):
                 pt["check"]["note"] = pt["check"]["note"] or f"Already listed as solved: {pt['near_solved']['point']}"
             if solved_by:
@@ -700,10 +715,65 @@ async def verify(ctx: RunContext, subs: list[dict], pools: dict[str, list[tuple[
             stats["narrowed"] += status == "narrowed"
             stats["thin"] += bool(pt["check"].get("thin"))
         s["open"] = kept
-        for item in s["solved"]:
-            item.pop("paper_id", None)
+    # Why checks came back thin, if they did: the screen says so instead of leaving it in the log.
+    for s in subs:
+        s["search_trouble"] = sorted(ctx.notes["search_trouble"]) if stats["thin"] or stats["unchecked"] else []
     if out_of_budget:
         ctx.log("The run reached its spending limit before every open point was checked; the unchecked ones are marked.", "warn")
+    return stats
+
+
+def _weak(pt: dict) -> bool:
+    check = pt.get("check") or {}
+    return bool(check.get("thin")) or check.get("status") in (None, "unchecked")
+
+
+def _rehydrate(ctx: RunContext, sub: dict) -> list[tuple[str, PaperRecord]]:
+    """The sub-problem's literature pool as records, and the ids the checks need, for a scan that is
+    already stored. Scans made before pools were stored are rebuilt from the papers they name."""
+    db = ctx.db
+
+    def by_title(ref: dict | None) -> str | None:
+        paper = db.paper_by_title(ref["title"]) if ref and ref.get("title") else None
+        return paper["id"] if paper else None
+
+    ids = list(sub.get("pool_ids") or [])
+    for item in sub.get("solved") or []:
+        item["source_id"] = item.get("source_id") or by_title(item.get("paper"))
+    for pt in sub.get("open") or []:
+        pt["source_id"] = pt.get("source_id") or by_title(pt.get("paper"))
+    if not ids:
+        named = [*(sub.get("key_papers") or []), *(item.get("paper") for item in sub.get("solved") or []),
+                 *(pt.get("paper") for pt in sub.get("open") or [])]
+        ids = [pid for pid in dict.fromkeys(by_title(ref) for ref in named) if pid]
+    pool = []
+    for pid in ids:
+        paper = db.get_paper(pid)
+        if paper:
+            pool.append((pid, Database.to_record(paper)))
+    return pool
+
+
+async def recheck(ctx: RunContext, everything: bool = False) -> dict:
+    """Run the checks again on a stored scan: by default only on the open points whose check was
+    weak or never ran (a paper index was down, the run hit its budget, the scan predates the checks)."""
+    db, wid = ctx.db, ctx.wid
+    subs = db.subproblems(wid)
+    if not subs:
+        raise LLMError("There is no scan to re-check. Scan the frontier first.")
+    selected = (lambda pt: True) if everything or not any(_weak(pt) for s in subs for pt in s["open"]) else _weak
+    pools = {s["id"]: _rehydrate(ctx, s) for s in subs}
+    for s in subs:
+        s.setdefault("ruled_out", [])
+        for pt in s["open"]:
+            if selected(pt):
+                pt.setdefault("basis", "unexplored")
+                pt["check"] = {"status": "unchecked", "screened": 0, "note": "", "closest": [], "thin": False}
+    stats = await verify(ctx, subs, pools, selected, progress=(0.04, 0.96))
+    for s in subs:
+        s["rechecked_at"] = now_iso()
+        db.save_subproblem(wid, s)
+    ctx.emit({"type": "gaps_updated"})
     return stats
 
 

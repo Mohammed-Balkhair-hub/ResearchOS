@@ -318,6 +318,20 @@ async def run_gaps(ctx: RunContext, options: dict) -> None:
     )
 
 
+async def run_recheck(ctx: RunContext, options: dict) -> None:
+    """Run the checks of a stored frontier scan again, without repeating the scan."""
+    if not ctx.llm.ready():
+        raise PipelineError("Re-checking gaps needs an LLM API key. Add one in Settings.")
+    stats = await frontier.recheck(ctx, everything=bool(options.get("all")))
+    weak = stats["thin"] + stats["unchecked"]
+    ctx.log(
+        f"Re-checked {stats['points']} gaps: {stats['ruled_out']} already solved and ruled out, {stats['narrowed']} narrowed, "
+        f"{stats['checked'] - stats['narrowed']} still open as stated."
+        + (f" {weak} checks are still weak: the paper indexes returned too little. Add a free OpenAlex key in Settings or try again later." if weak else ""),
+        "warn" if weak else "success",
+    )
+
+
 async def run_study_plan(ctx: RunContext, options: dict) -> None:
     study_id = options.get("study_id") or ""
     if not ctx.db.get_study(ctx.wid, study_id):
@@ -352,6 +366,7 @@ HANDLERS = {
     "extract": run_extract,
     "audit": run_audit,
     "gaps": run_gaps,
+    "recheck": run_recheck,
     "critique": run_critique,
     "study_plan": run_study_plan,
     "study_notes": run_study_notes,
