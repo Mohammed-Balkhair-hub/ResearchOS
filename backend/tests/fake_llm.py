@@ -104,8 +104,8 @@ class FakeLLM(LLMClient):
             return {"summary": "Stub: early results exist; several aspects remain open.",
                     "solved": [{"point": "Stub solved aspect.", "n": nums[0]}],
                     "open": [
-                        {"point": "Stub open aspect A.", "n": second, "basis": "limitation", "quote": shown.group(1) if shown else "", "check_queries": queries},
-                        {"point": "Stub open aspect B.", "n": 0, "basis": "assumption", "quote": "", "check_queries": queries},
+                        {"point": "Stub open aspect A.", "n": second, "basis": "limitation", "scope": "specific", "also_in": [], "quote": shown.group(1) if shown else "", "check_queries": queries},
+                        {"point": "Stub open aspect B.", "n": 0, "basis": "assumption", "scope": "field", "quote": "", "check_queries": queries},
                         {"point": "Stub open aspect C, already solved elsewhere.", "n": second, "basis": "future_work", "quote": "words that are not in the paper at all", "check_queries": queries},
                         {"point": "Stub open aspect D, partially done by later work.", "n": 0, "basis": "unexplored", "quote": "", "check_queries": queries},
                     ],

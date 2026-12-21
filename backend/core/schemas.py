@@ -425,7 +425,19 @@ OpenBasis = Literal["limitation", "future_work", "assumption", "tradeoff", "unex
 class LLMOpenPoint(LLMPoint):
     basis: OpenBasis = Field(default="unexplored", description="limitation: a paper says it about its own method or reports a failure case. future_work: authors name it as left for later. assumption: something every listed paper assumes, skips or never measures. tradeoff: separate branches each fix one failure with a different add-on and nothing reconciles them. unexplored: a setting nobody here attempts.")
     quote: str = Field(default="", description="The words from paper n's evidence that support the point, copied exactly, at most 30 words; empty when n is 0")
+    scope: Literal["field", "specific"] = Field(default="specific", description="field: a problem for the sub-field as a whole (at least two listed papers show it, or no listed approach handles it). specific: a consequence of one paper's own design or of one application domain.")
+    also_in: list[int] = Field(default_factory=list, description="Numbers of OTHER listed papers whose evidence shows or states the same problem")
     check_queries: list[str] = Field(default_factory=list, description="2 keyword queries of 3-6 words that the title or abstract of a paper SOLVING this would match: the first in this sub-field's vocabulary, the second in the vocabulary of a neighbouring field that may have solved the same thing under another name")
+
+    @field_validator("scope", mode="before")
+    @classmethod
+    def _known_scope(cls, v: object) -> str:
+        return "field" if str(v or "").strip().lower().startswith("field") else "specific"
+
+    @field_validator("also_in", mode="before")
+    @classmethod
+    def _numbers_only(cls, v: object) -> list[int]:
+        return [int(x) for x in (v if isinstance(v, list) else []) if str(x).strip().lstrip("-").isdigit()]
 
     @field_validator("basis", mode="before")
     @classmethod

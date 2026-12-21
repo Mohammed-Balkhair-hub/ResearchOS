@@ -488,6 +488,8 @@ def _check_line(pt: dict) -> str:
     if not check:
         return ""
     parts = []
+    if pt.get("scope") == "specific":
+        parts.append("specific to one method or application, so other approaches may not share it")
     if pt.get("quote"):
         parts.append(f"the authors' words: “{pt['quote']}”")
     status, screened = check.get("status"), check.get("screened") or 0
@@ -498,6 +500,8 @@ def _check_line(pt: dict) -> str:
         parts.append(f"narrowed after a search that screened {screened} papers" + (f"; closest existing work: {closest}" if closest else ""))
     else:
         parts.append("not checked against the literature")
+    if check.get("thin"):
+        parts.append("weak check, few papers could be read")
     return " — " + "; ".join(parts)
 
 

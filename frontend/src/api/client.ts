@@ -352,6 +352,8 @@ export interface PointCheck {
   /** Existing work that comes closest. */
   closest: PriorWork[];
   queries?: string[];
+  /** The check read too few papers, or no search result came back, to say much. */
+  thin?: boolean;
 }
 
 export interface SubproblemPoint {
@@ -365,6 +367,10 @@ export interface SubproblemPoint {
   /** Where the point was read: the paper's full text, only its abstract, or the set of papers as a whole. */
   grounded?: 'fulltext' | 'abstract' | 'set';
   check?: PointCheck;
+  /** field: a gap the sub-field shares · specific: a consequence of one paper's own design or of one application domain. */
+  scope?: 'field' | 'specific';
+  /** Other papers of the sub-problem that show the same problem. */
+  also_in?: PriorWork[];
   /** The wording before the check narrowed it. */
   original?: string;
 }

@@ -484,6 +484,44 @@ def test_the_assessment_reads_full_text_limitations_and_how_papers_judge_each_ot
     assert frontier._citation_notes(ctx, listed) == "- [2] criticises [1]: “Unlike [1], which breaks on wide baselines, we stay stable.”"
 
 
+def test_a_subproblem_is_searched_inside_the_field_and_its_namesakes_elsewhere_are_set_aside(db):
+    config.reset_cache()
+    wid = db.create_workspace("t", "monoculer depth estimation", "", {})  # misspelled, as typed
+    db.update_workspace(wid, queries=["monocular depth estimation", "self-supervised depth prediction"])
+
+    class Mixed(FakeSources):
+        def __init__(self):
+            super().__init__()
+            self.corpus = {}
+            rows = [("Metric scale recovery for monocular depth networks", "We recover metric scale for depth."),
+                    ("Scale ambiguity in self-supervised depth", "Metric scale from camera height."),
+                    ("A metric scale for patient-reported outcomes", "We validate a metric scale in a clinical survey."),
+                    ("Metric scale effects in macroeconomics", "The metric scale of regional economies is studied."),
+                    ("Absolute metric scale from defocus", "Defocus cues give the metric scale of a predicted depth map.")]
+            rows += [(f"Metric scale depth variant number {i} with a long title", "Metric scale for depth estimation.") for i in range(6)]
+            for i, (title, abstract) in enumerate(rows):
+                self.corpus[f"W9{i}"] = PaperRecord(title=title, abstract=abstract, year=2024, pub_date="2024-02-01", openalex_id=f"W9{i}",
+                                                    doi=f"10.7/m{i}", citation_count=10, source="openalex")
+
+    sources = Mixed()
+    ctx, _ = _ctx(db, FakeLLM(db), sources, wid, "gaps")
+    for r in list(sources.corpus.values())[:2]:
+        db.add_to_workspace(wid, db.upsert_paper(r), "seed", ctx.run_id, False)
+
+    # The anchor is the word the map's own papers use, taken from the corrected query and not from the typo.
+    assert frontier.field_anchors(ctx) == ["depth"]
+    assert frontier._anchored("metric scale", ["depth"]) == "metric scale depth"
+    assert frontier._anchored("zero-shot depth", ["depth"]) == "zero-shot depth"  # already names the field
+
+    # Searching the bare name returns its namesakes in medicine and economics; they do not reach the assessment.
+    sub = {"core_query": "metric scale", "alt_queries": [], "map_paper_ids": []}
+    pool = asyncio.run(frontier.deep_dive(ctx, sub))
+    titles = [rec.title for _, rec in pool]
+    assert len(titles) == 9 and sub["off_field"] == 2
+    assert not any("patient" in t or "macroeconomics" in t for t in titles)
+    assert "Absolute metric scale from defocus" in titles  # "depth" only in its abstract still counts
+
+
 def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
     config.reset_cache()
     config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
@@ -522,6 +560,10 @@ def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
         ruled = s["ruled_out"][0]
         assert ruled["solved_by"]["title"] and ruled["solved_by"]["title"] != ruled["paper"]["title"]  # a paper never refutes its own limitation
         assert not any("paper_id" in p or "solved_by" in p for p in s["open"])
+        # Gaps the field shares come before one method's own limitation, and only the latter is "specific".
+        assert [p["scope"] for p in s["open"]] == ["field", "field", "specific"] and a["scope"] == "specific"
+        assert not any(p["check"]["thin"] for p in s["open"])  # each check read search results, the sub-problem's papers and the map
+    assert all(frontier._has_anchor(s["core_query"].split(), ["sparse", "autoencoders"]) for s in subs)
 
     # The reader picks one open aspect and gets a study.
     sub = subs[0]
@@ -702,6 +744,8 @@ def test_frontier_never_picks_a_saturated_or_unmeasurable_subproblem_over_a_youn
     subs = {s["name"]: s for s in db.subproblems(wid)}
     assert subs["Settled Line"]["stage"] == "saturated" and not subs["Settled Line"]["is_frontier"]
     assert subs["Young Line"]["is_frontier"] and subs["Young Line"]["momentum"] > 0.5
+    # A sub-problem whose name exists in every field is searched and measured inside this one.
+    assert subs["Settled Line"]["core_query"] == "circuit discovery attribution sparse"
     # The misnamed one was re-measured with its alternative vocabulary instead of being called empty.
     assert subs["Misnamed Line"]["stats_query"] == "sparse autoencoders" and subs["Misnamed Line"]["total_papers"] == 900
 

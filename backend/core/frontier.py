@@ -30,7 +30,7 @@ import re
 from datetime import date, timedelta
 
 from . import config, graph_auditor, pdf_extractor, query_builder
-from .db import new_id
+from .db import Database, new_id
 from .discovery import SourceUnavailable
 from .llm_client import BudgetExceeded, LLMError
 from .runtime import RunContext
@@ -42,8 +42,14 @@ from .synthesis_agents import _digest, _listing, _map_overview, _rank_by_similar
 MAX_SUBPROBLEMS = 8
 FRONTIER_SIZE = 4
 LISTED = 24  # papers per sub-problem that go to the assessment
-FULLTEXT_PER_SUBPROBLEM = 6  # of those, the newest ones whose limitations are read from the PDF
+FULLTEXT_PER_SUBPROBLEM = 10  # of those, the newest ones whose limitations are read from the PDF
 MAX_OPEN = 5
+THIN_CHECK = 8  # a check that read fewer candidate papers than this says little
+# Words that appear in a field's name without identifying it.
+_GENERIC = frozenset(
+    "estimation learning model models network networks method methods approach approaches based using deep neural analysis "
+    "system systems data novel new towards via study survey review benchmark recent techniques technique variants".split()
+)
 _SURVEY = re.compile(r"\b(survey|review|benchmark|tutorial|overview|taxonomy|state of the art)\b", re.I)
 
 # ───────────────────────────── Maturity ─────────────────────────────
@@ -78,7 +84,7 @@ def maturity_profile(total: int, by_year: dict[int, int], surveys: int, crowded:
     }
 
 
-def frontier_score(profile: dict, open_points: int, total: int) -> float:
+def frontier_score(profile: dict, open_points: float, total: int) -> float:
     """Where new work has the best odds: not settled, accelerating, with identified open aspects.
     A sub-field with almost no literature is discounted: it may be a wording artefact, not a frontier."""
     openness = min(1.0, open_points / 4.0)
@@ -88,12 +94,67 @@ def frontier_score(profile: dict, open_points: int, total: int) -> float:
     return round(score, 3)
 
 
+# ───────────────────────────── The field ─────────────────────────────
+
+
+def field_anchors(ctx: RunContext) -> list[str]:
+    """The word that ties a paper to this workspace's field ("depth" for monocular depth estimation):
+    the term of the field's name that most of the map's papers use. A sub-problem named "metric
+    scale" or "domain adaptation" exists in many fields; without this word its search and its size
+    are measured across all of science. One word on purpose: with two, a paper matching only the
+    looser one ("monocular" person tracking) would pass as part of the field."""
+    if "field_anchors" in ctx.notes:
+        return ctx.notes["field_anchors"]
+    ws = ctx.db.get_workspace(ctx.wid) or {}
+    planned = ws.get("queries") or []
+    source = (planned[0] if planned else "") or ws.get("query", "")
+    usable = lambda t: len(t) > 1 and t not in query_builder.STOPWORDS and t not in _GENERIC  # noqa: E731
+    terms = [t for t in dict.fromkeys(query_builder.tokenize(source)) if usable(t)]
+    docs = [set(query_builder.tokenize(f"{p['title']} {p['abstract'] or ''}")) for p in ctx.db.workspace_papers(ctx.wid)]
+    anchors = terms[:1]
+    if docs:
+        share = lambda t: sum(1 for d in docs if t in d or t + "s" in d) / len(docs)  # noqa: E731
+        # Only words the map's own papers use: a misspelled direction must not become the anchor.
+        anchors = sorted((t for t in terms if share(t) >= 0.25), key=lambda t: -share(t))[:1]
+        if not anchors:
+            counts: dict[str, int] = {}
+            for d in docs:
+                for t in d:
+                    if usable(t) and t.isalpha() and len(t) > 3:
+                        counts[t] = counts.get(t, 0) + 1
+            anchors = [t for t, c in sorted(counts.items(), key=lambda kv: -kv[1])[:1] if c / len(docs) >= 0.5]
+    ctx.notes["field_anchors"] = anchors
+    return anchors
+
+
+def _has_anchor(tokens: list[str] | set[str], anchors: list[str]) -> bool:
+    return any(a in tokens or a + "s" in tokens for a in anchors)
+
+
+def _anchored(query: str, anchors: list[str], limit: int = 5) -> str:
+    """`query` as keywords, with the field's main word added when it names no field of its own."""
+    tokens = query_builder.tokenize(query)[:limit]
+    if anchors and tokens and not _has_anchor(tokens, anchors):
+        tokens = tokens[:limit - 1] + [anchors[0]]
+    return " ".join(tokens)
+
+
+def _field_hit(rec: PaperRecord, anchors: list[str]) -> float:
+    """1 when the paper's title is about the field, 0.6 when only its abstract is, 0 when neither."""
+    if not anchors:
+        return 1.0
+    if _has_anchor(set(query_builder.tokenize(rec.title)), anchors):
+        return 1.0
+    return 0.6 if _has_anchor(set(query_builder.tokenize(rec.abstract or rec.tldr)), anchors) else 0.0
+
+
 # ───────────────────────────── 1. Decompose ─────────────────────────────
 
 
 async def decompose(ctx: RunContext) -> list[dict]:
     db, wid = ctx.db, ctx.wid
     ws = db.get_workspace(wid) or {}
+    anchors = field_anchors(ctx)
     digest, chosen = _digest(ctx, limit=60)
     if len(chosen) < 8:
         raise LLMError("The map needs at least a handful of papers before it can be decomposed. Build the map first.")
@@ -110,20 +171,22 @@ async def decompose(ctx: RunContext) -> list[dict]:
         "one or two papers in the map belong to them.\n"
         "- core_query must be the words such papers really use (it is matched literally against titles and "
         "abstracts), so prefer the established term over a paraphrase and do not add generic words.\n"
-        "- alt_queries name the same sub-problem in another community's vocabulary.",
+        + (f"- core_query and alt_queries must each contain a word that ties them to THIS field ({' or '.join(anchors)}): "
+           "'metric scale' or 'domain adaptation' alone would be measured across all of science.\n" if anchors else "")
+        + "- alt_queries name the same sub-problem in another community's vocabulary.",
         system="You are a senior researcher who knows how this field is organised and what its open fronts are.",
         purpose="frontier_decompose", ctx=ctx.billing, max_tokens=6000,
     )
     subs: list[dict] = []
     seen: set[str] = set()
     for item in result.subproblems[:MAX_SUBPROBLEMS]:
-        core = " ".join(query_builder.tokenize(item.core_query)[:5])
+        core = _anchored(item.core_query, anchors)
         if not core or core in seen:
             continue
         seen.add(core)
         subs.append({
             "id": new_id("s"), "name": item.name.strip(), "definition": item.definition.strip(), "core_query": core,
-            "alt_queries": [q.strip() for q in item.alt_queries if q.strip()][:2],
+            "alt_queries": [_anchored(q, anchors, limit=6) for q in item.alt_queries if q.strip()][:2],
             "map_paper_ids": [chosen[n - 1]["id"] for n in item.paper_ns if 1 <= n <= len(chosen)],
         })
     if len(subs) < 2:
@@ -185,12 +248,20 @@ async def deep_dive(ctx: RunContext, sub: dict) -> list[tuple[str, PaperRecord]]
     items = list(pool.items())
     lexical = query_builder.lexical_relevance([core, *alts], [rec for _, rec in items])
     this_year = date.today().year
+    anchors = field_anchors(ctx)
+    own = set(sub["map_paper_ids"])
     scored = sorted(
         zip(items, lexical),
-        key=lambda pair: pair[1] + 0.12 * max(0.0, 1 - (this_year - (pair[0][1].year or this_year - 6)) / 6) + 0.05 * min(1.0, math.log1p(pair[0][1].citation_count) / 8),
+        key=lambda pair: (pair[1] + 0.12 * max(0.0, 1 - (this_year - (pair[0][1].year or this_year - 6)) / 6) + 0.05 * min(1.0, math.log1p(pair[0][1].citation_count) / 8))
+        * (0.55 + 0.45 * _field_hit(pair[0][1], anchors)),
         reverse=True,
     )
     ranked = [item for item, score in scored if score >= 0.2] or [item for item, _ in scored]
+    # A keyword search for the sub-problem also returns its namesakes in other fields. They do not belong here.
+    in_field = [item for item in ranked if item[0] in own or _field_hit(item[1], anchors) > 0]
+    if len(in_field) >= 6:
+        sub["off_field"] = len(ranked) - len(in_field)
+        ranked = in_field
     # A count this small next to a sizeable search pool is a failed measurement, not a tiny field.
     reliable = measured and (total >= 5 or len(ranked) < 8)
     sub["total_papers"] = total if reliable else None
@@ -292,10 +363,12 @@ async def assess(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]]
         sub["evidence"]["fulltext"] = sum(1 for m in meta if m["fulltext"])
         by_year = ", ".join(f"{y}: {c}" for y, c in sub["by_year"].items()) or "unknown"
         notes = _citation_notes(ctx, listed)
+        ws = ctx.db.get_workspace(ctx.wid) or {}
+        field = ((ws.get("queries") or [""])[0] or ws.get("query", "")).strip()
         try:
             result = await ctx.llm.structured(
                 "workhorse", LLMSubfieldAssessment,
-                f"Sub-problem: {sub['name']}\nDefinition: {sub['definition']}\n"
+                f"Field: {field}\nSub-problem of that field: {sub['name']}\nDefinition: {sub['definition']}\n"
                 f"Papers whose title or abstract match “{sub['core_query']}”: {sub['total_papers'] if sub['total_papers'] is not None else 'unknown'} "
                 f"(per year — {by_year}).\n\n"
                 "Its most relevant papers, numbered, OLDEST FIRST. Where a paper is marked “full text read”, the passages are "
@@ -316,6 +389,13 @@ async def assess(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]]
                 "  · A limitation stated by an older paper is open only if no later listed paper addresses it. If one does, it is solved.\n"
                 "  · Prefer points backed by full text over points backed by an abstract.\n"
                 "  · Be specific (a condition, a scale, a data regime, a guarantee), never generic ('more evaluation').\n"
+                "  · A point must be about this sub-problem within the field. Skip what only concerns another field. A paper that "
+                "applies the field's methods to one narrow domain (one medical procedure, one device) speaks for that domain only.\n"
+                "  · scope 'field': a problem for the sub-field as a whole, because at least two listed papers show it or none of the "
+                "listed approaches handles it. scope 'specific': a consequence of ONE paper's own design or of one application "
+                "domain, which the other listed approaches may well not share. Most single-paper limitations are 'specific'. "
+                "List field-level points first and include a specific one only when it matters beyond its paper.\n"
+                "  · also_in: numbers of OTHER listed papers whose evidence shows or states the same problem.\n"
                 "  · n is the paper whose text supports the point (0 for assumption / tradeoff / unexplored points that rest on "
                 "the whole set), and quote copies its supporting words exactly.\n"
                 "  · check_queries are what you would type to find a paper that has ALREADY solved the point.\n"
@@ -340,6 +420,9 @@ async def assess(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]]
                 if not p.point.strip() or len(sub["open"]) >= MAX_OPEN:
                     continue
                 source = meta[p.n - 1] if 1 <= p.n <= len(listed) else None
+                also = [n for n in dict.fromkeys(p.also_in) if 1 <= n <= len(listed) and n != p.n][:3]
+                # A problem two papers show is the field's; one that rests on the whole set is too.
+                scope = "field" if also or not source or p.scope == "field" else "specific"
                 quote = re.sub(r"\s+", " ", p.quote).strip().strip("\"“”")
                 grounded = "set"  # rests on the whole set of papers
                 if source:
@@ -353,10 +436,12 @@ async def assess(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]]
                     quote = ""
                 sub["open"].append({
                     "point": p.point.strip(), "paper": ref(p.n), "basis": p.basis, "quote": quote[:320], "grounded": grounded,
+                    "scope": scope, "also_in": [ref(n) for n in also],
                     "queries": [" ".join(query_builder.tokenize(q)[:7]) for q in p.check_queries if q.strip()][:2],
                     "paper_id": listed[p.n - 1][0] if source else None,
-                    "check": {"status": "unchecked", "screened": 0, "note": "", "closest": []},
+                    "check": {"status": "unchecked", "screened": 0, "note": "", "closest": [], "thin": False},
                 })
+            sub["open"].sort(key=lambda pt: pt["scope"] != "field")  # stable: field-level gaps first
             crowded = result.crowded
     sub["crowded"] = crowded
     sub["key_papers"] = [_as_prior(ctx, pid, rec, in_map) for pid, rec in pool[:6]]
@@ -375,7 +460,9 @@ def score(sub: dict, pool: list[tuple[str, PaperRecord]]) -> None:
     else:
         profile = maturity_profile(sub["total_papers"], {int(y): c for y, c in sub["by_year"].items()}, sub["surveys"], sub["crowded"])
     sub.update(profile)
-    sub["frontier_score"] = frontier_score(profile, len(sub["open"]), sub["total_papers"] if sub["total_papers"] is not None else len(pool))
+    # One method's own limitation says less about where the field is open than a gap the field shares.
+    openness = sum(1.0 if pt.get("scope", "field") == "field" else 0.5 for pt in sub["open"])
+    sub["frontier_score"] = frontier_score(profile, openness, sub["total_papers"] if sub["total_papers"] is not None else len(pool))
     if sub["total_papers"] is None:
         sub["frontier_score"] = round(sub["frontier_score"] * 0.85, 3)  # an estimate deserves less confidence than a measurement
 
@@ -396,15 +483,19 @@ _BASIS_TEXT = {
 
 
 async def _search_solvers(ctx: RunContext, queries: list[str], since_year: int | None, *, arxiv: bool) -> dict[str, PaperRecord]:
-    """Candidates that might already do the thing. arXiv gets the first query, ranked by relevance
-    (one request every three seconds, so it is the scarce one). OpenAlex gets the first query
-    restricted to work published since the paper that stated the problem, which is where a fix
-    would be, and the second query, the neighbouring field's wording, without a date."""
+    """Candidates that might already do the thing.
+
+    A solver rarely uses every word of the query, and both indexes match words literally, so arXiv
+    is asked for any-word matches ranked by relevance (one request: it allows one every three
+    seconds). OpenAlex gets the first query restricted to work published since the paper that stated
+    the problem, which is where a fix would be, and the second query, the neighbouring field's
+    wording, without a date. Too few results never count as "still open": the search is widened."""
     src = ctx.sources
     budget_ok = bool(config.load_settings().openalex_api_key) or src.oa_remaining_usd is None or src.oa_remaining_usd > 0.03
+    budget_ok = budget_ok and not getattr(src, "oa_disabled", False)
     tasks = []
     if arxiv or not budget_ok:
-        tasks.append(src.arxiv_search(queries[0], 12))
+        tasks.append(src.arxiv_search(queries[0], 12, any_term=True))
     if budget_ok:
         tasks.append(src.oa_search(queries[0], 12, from_date=f"{since_year}-01-01" if since_year else None))
         tasks += [src.oa_search(q, 12) for q in queries[1:2]]
@@ -412,17 +503,19 @@ async def _search_solvers(ctx: RunContext, queries: list[str], since_year: int |
 
     def take(results: list) -> None:
         for res in results:
-            if isinstance(res, list):
+            if isinstance(res, SourceUnavailable):
+                if not ctx.notes.get("verify_source_warned"):
+                    ctx.notes["verify_source_warned"] = True
+                    ctx.log(f"A paper index stopped answering during the checks, so some are thinner than they should be: {res}", "warn")
+            elif isinstance(res, list):
                 for rec in res:
                     pid = ctx.db.upsert_paper(rec)
                     if pid not in found or len(rec.abstract) > len(found[pid].abstract):
                         found[pid] = rec
 
     take(await asyncio.gather(*tasks, return_exceptions=True))
-    if len(found) < 3:
-        # Every query word must match literally, so a strict search can come back empty even when a
-        # solver exists. An empty result must never be read as "still open": widen to any-word matching.
-        widened = [src.oa_search(queries[0], 15, any_term=True)] if budget_ok else [src.arxiv_search(queries[0], 12, any_term=True)]
+    if len(found) < 10:
+        widened = [src.oa_search(q, 15, any_term=True) for q in queries[:2]] if budget_ok else [src.arxiv_search(q, 12, any_term=True) for q in queries[1:2]]
         take(await asyncio.gather(*widened, return_exceptions=True))
     return found
 
@@ -430,7 +523,8 @@ async def _search_solvers(ctx: RunContext, queries: list[str], since_year: int |
 async def verify_point(ctx: RunContext, sub: dict, pt: dict, pool: list[tuple[str, PaperRecord]]) -> dict | None:
     """Look for work that already solves `pt`. Updates its check in place (and narrows its wording when
     part of it is done). Returns the solving paper when the point turns out not to be open."""
-    in_map = {p["id"] for p in ctx.db.workspace_papers(ctx.wid, include_hidden=True)}
+    workspace = ctx.db.workspace_papers(ctx.wid, include_hidden=True)
+    in_map = {p["id"] for p in workspace}
     source_id = pt.get("paper_id")
     since = (pt.get("paper") or {}).get("year")
     queries = [q for q in pt.get("queries") or [] if q] or [" ".join(query_builder.tokenize(pt["point"])[:6])]
@@ -442,14 +536,19 @@ async def verify_point(ctx: RunContext, sub: dict, pt: dict, pool: list[tuple[st
     check = pt["check"]
     check["queries"] = list(queries)
     solved_by = None
+    external = 0  # candidates that came from a search, as opposed to papers the scan already had
+    specific = pt.get("scope") == "specific"
     for round_no in (1, 2):
         found = await _search_solvers(ctx, queries, since, arxiv=round_no == 1)
+        external += sum(1 for pid in found if pid not in screened and pid != source_id)
         if round_no == 1:
-            # The sub-problem's own literature is where a solver is most likely to be hiding.
-            for pid, rec in _rank_by_similarity(pt["point"], pool, 6):
+            # The sub-problem's own literature and the map are where a solver is most likely to be
+            # hiding, and they cost nothing to read. They also keep a check alive when an index is down.
+            local = _rank_by_similarity(pt["point"], pool, 8) + _rank_by_similarity(pt["point"], [(p["id"], Database.to_record(p)) for p in workspace if not p["hidden"]], 6)
+            for pid, rec in local:
                 found.setdefault(pid, rec)
         fresh = [(pid, rec) for pid, rec in found.items() if pid not in screened and pid != source_id]
-        listed = _rank_by_similarity(f"{pt['point']} {' '.join(queries)}", fresh, 12)
+        listed = _rank_by_similarity(f"{pt['point']} {' '.join(queries)}", fresh, 14)
         if not listed:
             if round_no == 1:
                 check.update(status="unchecked", note="The search returned nothing to check this against.")
@@ -465,7 +564,9 @@ async def verify_point(ctx: RunContext, sub: dict, pt: dict, pool: list[tuple[st
             "- 'partially_addressed' if results cover part of it; then rewrite the claim in residual so that it covers only "
             "what is still not done, keeping it specific;\n"
             "- 'open' if nothing here does it.\n"
-            "List in findings only the results that solve or partly address the claim, with one line on exactly what they do. "
+            + ("This claim is a limitation of one method. If another approach in the results reaches the same goal without that "
+               "limitation, the verdict is 'addressed': the field already has a way around it.\n" if specific else "")
+            + "List in findings only the results that solve or partly address the claim, with one line on exactly what they do. "
             "If a solving paper could plausibly exist under vocabulary this search did not use (another community's name for "
             "the same thing), give one followup_query; otherwise leave it empty.",
             system=_VERIFY_SYSTEM, purpose="frontier_verify", ctx=ctx.billing, max_tokens=2500,
@@ -487,17 +588,19 @@ async def verify_point(ctx: RunContext, sub: dict, pt: dict, pool: list[tuple[st
             pt["point"] = result.residual.strip()
             check["status"] = "narrowed"
         followup = " ".join(query_builder.tokenize(result.followup_query)[:7])
-        if not followup or followup in queries:
+        if round_no == 2 or not followup or followup in queries:
             break
         queries = [followup]
         check["queries"].append(followup)
     check["closest"] = sorted(closest.values(), key=lambda p: p["overlap"] == "")[:3]
+    # "Nothing found" means little when little was read, or when no search result came back at all.
+    check["thin"] = check["status"] != "unchecked" and not solved_by and (len(screened) < THIN_CHECK or external == 0)
     return solved_by
 
 
 async def verify(ctx: RunContext, subs: list[dict], pools: dict[str, list[tuple[str, PaperRecord]]]) -> dict:
     """Check every open point of every sub-problem; move the ones that are already solved to `ruled_out`."""
-    stats = {"checked": 0, "narrowed": 0, "ruled_out": 0, "unchecked": 0}
+    stats = {"checked": 0, "narrowed": 0, "ruled_out": 0, "unchecked": 0, "thin": 0}
     gate = asyncio.Semaphore(6)
     out_of_budget = False
     total = sum(len(s["open"]) for s in subs)
@@ -537,6 +640,7 @@ async def verify(ctx: RunContext, subs: list[dict], pools: dict[str, list[tuple[
             status = pt["check"]["status"]
             stats["unchecked" if status == "unchecked" else "checked"] += 1
             stats["narrowed"] += status == "narrowed"
+            stats["thin"] += bool(pt["check"].get("thin"))
         s["open"] = kept
     if out_of_budget:
         ctx.log("The run reached its spending limit before every open point was checked; the unchecked ones are marked.", "warn")
@@ -564,13 +668,23 @@ async def run(ctx: RunContext) -> dict:
     await asyncio.gather(*(dive(s) for s in subs))
 
     # An abstract says what earlier work lacked; what is open after a paper is said at its end. Read it.
+    off_field = sum(s.get("off_field", 0) for s in subs)
+    if off_field:
+        anchors = " / ".join(field_anchors(ctx))
+        ctx.log(f"Set aside {off_field} search results that share a sub-problem's keywords but are not about this field ({anchors}).")
     if config.load_settings().max_pdf_papers > 0:
-        targets = fulltext_targets(ctx, pools)
-        if targets:
-            ctx.progress(f"Reading the limitations of {len(targets)} recent key papers", 0.26)
+        requested = parsed = 0
+        for attempt in (1, 2):  # a paper whose PDF could not be had is replaced by the next newest one
+            targets = fulltext_targets(ctx, pools)
+            if not targets:
+                break
+            ctx.progress(f"Reading the limitations of {requested + len(targets)} recent key papers", 0.24 + 0.08 * attempt)
             fetched = await pdf_extractor.ingest_pdfs(ctx, targets)
-            ctx.log(f"Full text for the gap analysis: {fetched['parsed']} of {fetched['requested']} recent key papers fetched and read.",
-                    "success" if fetched["parsed"] else "warn")
+            requested, parsed = requested + fetched["requested"], parsed + fetched["parsed"]
+            if fetched["parsed"] == fetched["requested"]:
+                break
+        if requested:
+            ctx.log(f"Full text for the gap analysis: {parsed} of {requested} recent key papers fetched and read.", "success" if parsed else "warn")
 
     ctx.progress("Assessing what is solved and what is open", 0.42)
     await asyncio.gather(*(assess(ctx, s, pools[s["id"]]) for s in subs))
@@ -582,7 +696,9 @@ async def run(ctx: RunContext) -> dict:
     stats.update(ruled_out=checked["ruled_out"], narrowed=checked["narrowed"], unchecked=checked["unchecked"])
     ctx.log(f"Checked {proposed} candidate open points: {checked['ruled_out']} already solved and ruled out, "
             f"{checked['narrowed']} narrowed to what is left, {checked['checked'] - checked['narrowed']} still open as stated"
-            + (f", {checked['unchecked']} could not be checked" if checked["unchecked"] else "") + ".")
+            + (f", {checked['unchecked']} could not be checked" if checked["unchecked"] else "") + "."
+            + (f" {checked['thin']} of the checks read fewer than {THIN_CHECK} papers or got no search results and are marked as weak." if checked["thin"] else ""),
+            "warn" if checked["thin"] or checked["unchecked"] else "info")
 
     for s in subs:
         score(s, pools[s["id"]])
@@ -602,7 +718,9 @@ async def run(ctx: RunContext) -> dict:
         size = f"{s['total_papers']:,} papers" if s["total_papers"] is not None else f"size not measurable, {s['pool_size']} papers found"
         growth = f", ×{s['growth']} in two years" if s.get("growth") else ""
         ruled = f", {len(s['ruled_out'])} ruled out" if s["ruled_out"] else ""
-        ctx.log(f"{'▲ frontier' if s['is_frontier'] else '  settled '} {s['name']}: {s['stage']} ({size}{growth}), {len(s['open'])} open aspects{ruled}")
+        shared = sum(1 for pt in s["open"] if pt["scope"] == "field")
+        ctx.log(f"{'▲ frontier' if s['is_frontier'] else '  settled '} {s['name']}: {s['stage']} ({size}{growth}), "
+                f"{shared} field-level gaps, {len(s['open']) - shared} single-method limits{ruled}")
     if not frontier:
         raise LLMError("No sub-problem kept an open aspect after the check. Extract more matrix rows or widen the map, then scan again.")
 

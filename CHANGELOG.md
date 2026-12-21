@@ -4,6 +4,30 @@ All notable changes to ResearchOS are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **Sub-problems stay inside the field.** Each sub-problem's search query now carries the word
+  most of the map's papers share ("depth" for monocular depth estimation). Before, a sub-problem
+  named "metric scale" or "domain adaptation" was searched and measured across all of science,
+  which pulled in unrelated papers and made it look saturated. Results that only share its
+  keywords are set aside.
+- **Gaps of the field are separated from limits of one method.** A gap shown by two or more
+  papers, or handled by none, is listed first. A limitation that follows from one paper's own
+  design or one application domain is listed apart, as a lead.
+- **Stronger checks.** The search for existing work matches any word, ranked by relevance, and
+  widens whenever it finds fewer than ten candidates. It also reads the sub-problem's own papers
+  and the map. A check that read fewer than eight papers, or got no search results, is marked as
+  weak in the app and in the log.
+- The scan reads up to ten recent papers per sub-problem in full (was six) and replaces a paper
+  whose PDF cannot be had with the next newest one.
+
+### Fixed
+
+- When arXiv stops answering, searches no longer wait out one timeout after another: after three
+  failures in a row arXiv is skipped for two minutes and the log says so.
+
 ## [0.2.1] - 2026-12-21
 
 ### Changed

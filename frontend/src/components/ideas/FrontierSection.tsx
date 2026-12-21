@@ -141,7 +141,7 @@ function FrontierPanel({
   onOpenStudy: (id: string) => void;
 }) {
   const frontierCount = frontier.subproblems.filter((sp) => sp.is_frontier).length;
-  const openCount = frontier.subproblems.reduce((n, sp) => n + sp.open.length, 0);
+  const openCount = frontier.subproblems.reduce((n, sp) => n + sp.open.filter((pt) => pt.scope !== 'specific').length, 0);
   return (
     <section className="card overflow-hidden" aria-label="Field frontier">
       <header className="flex items-start gap-2 px-3 py-2.5">
@@ -186,6 +186,37 @@ function SubproblemRow({
   const studyFor = (focus: string | null) => mine.find((st) => (focus === null ? st.gap !== '' && !sub.open.some((o) => o.point === st.gap) : st.gap === focus));
   const wholeStudy = studyFor(null);
   const busy = starting !== null;
+  const shared = sub.open.filter((pt) => pt.scope !== 'specific');
+  const specific = sub.open.filter((pt) => pt.scope === 'specific');
+  const gapItem = (pt: SubproblemPoint, i: number) => {
+    const existing = studyFor(pt.point);
+    const key = `${sub.id}:${pt.point}`;
+    return (
+      <li key={i} className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg border border-line p-2.5">
+        <div className="min-w-[12rem] flex-1">
+          <p className="text-[13px] leading-snug text-ink">{pt.point}</p>
+          <PointEvidence point={pt} onOpenPaper={openPaper} />
+        </div>
+        {existing ? (
+          <button type="button" className="btn btn-outline shrink-0" onClick={() => onOpenStudy(existing.id)}>
+            <BookOpenCheck size={15} aria-hidden="true" />
+            Open study
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`btn shrink-0 ${pt.scope === 'specific' ? 'btn-outline' : 'btn-accent'}`}
+            disabled={busy}
+            title={job ? 'The study is created now; its reading plan starts when the running job finishes.' : undefined}
+            onClick={() => void onStartStudy({ subproblem_id: sub.id, focus: pt.point })}
+          >
+            {starting === key ? <Spinner size={15} /> : <BookOpenCheck size={15} aria-hidden="true" />}
+            Study this gap
+          </button>
+        )}
+      </li>
+    );
+  };
 
   return (
     <li className="border-t border-line first:border-t-0">
@@ -208,7 +239,8 @@ function SubproblemRow({
           <span className="mt-0.5 block text-xs text-ink-2">
             {size}
             {sub.growth !== null && ` · ×${sub.growth >= 10 ? Math.round(sub.growth) : sub.growth.toFixed(1)} in two years`}
-            {` · ${sub.open.length} open gap${sub.open.length === 1 ? '' : 's'}`}
+            {` · ${shared.length} open gap${shared.length === 1 ? '' : 's'}`}
+            {specific.length > 0 && ` · ${specific.length} single-method limit${specific.length === 1 ? '' : 's'}`}
           </span>
         </span>
         <span className="hidden shrink-0 sm:block">
@@ -235,42 +267,27 @@ function SubproblemRow({
               <span className="h-2 w-2 rounded-full" style={{ background: BRAND.accent }} aria-hidden="true" />
               Open gaps
             </div>
-            {sub.open.length === 0 ? (
-              <p className="text-xs text-ink-3">No open aspect was identified in this sub-problem.</p>
+            {shared.length === 0 ? (
+              <p className="text-xs text-ink-3">
+                {specific.length > 0 ? 'No gap shared across this sub-problem was identified. See the single-method limits below.' : 'No open aspect was identified in this sub-problem.'}
+              </p>
             ) : (
-              <ul className="space-y-2">
-                {sub.open.map((pt, i) => {
-                  const existing = studyFor(pt.point);
-                  const key = `${sub.id}:${pt.point}`;
-                  return (
-                    <li key={i} className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg border border-line p-2.5">
-                      <div className="min-w-[12rem] flex-1">
-                        <p className="text-[13px] leading-snug text-ink">{pt.point}</p>
-                        <PointEvidence point={pt} onOpenPaper={openPaper} />
-                      </div>
-                      {existing ? (
-                        <button type="button" className="btn btn-outline shrink-0" onClick={() => onOpenStudy(existing.id)}>
-                          <BookOpenCheck size={15} aria-hidden="true" />
-                          Open study
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-accent shrink-0"
-                          disabled={busy}
-                          title={job ? 'The study is created now; its reading plan starts when the running job finishes.' : undefined}
-                          onClick={() => void onStartStudy({ subproblem_id: sub.id, focus: pt.point })}
-                        >
-                          {starting === key ? <Spinner size={15} /> : <BookOpenCheck size={15} aria-hidden="true" />}
-                          Study this gap
-                        </button>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
+              <ul className="space-y-2">{shared.map(gapItem)}</ul>
             )}
           </div>
+
+          {specific.length > 0 && (
+            <div>
+              <div className="section-title mb-1 flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-ink-3" aria-hidden="true" />
+                Limits of a single method or application
+              </div>
+              <p className="mb-1.5 text-xs leading-relaxed text-ink-3">
+                Each comes from one paper's own design or one application domain. Other approaches may not share it, so it is a lead, not yet a gap of the field.
+              </p>
+              <ul className="space-y-2">{specific.map(gapItem)}</ul>
+            </div>
+          )}
 
           <div>
             <div className="section-title mb-1.5 flex items-center gap-1.5">
@@ -386,8 +403,21 @@ function PointEvidence({ point, onOpenPaper }: { point: SubproblemPoint; onOpenP
         )}
       </p>
       {point.quote && <blockquote className="border-l-2 border-line pl-2 italic text-ink-2">“{point.quote}”</blockquote>}
+      {(point.also_in?.length ?? 0) > 0 && (
+        <p>
+          <span className="text-ink-3">Also shown by: </span>
+          {point.also_in?.map((p, i) => (
+            <span key={i}>
+              {i > 0 && ' · '}
+              <PaperLink paper={p} onOpenPaper={onOpenPaper} max={60} />
+            </span>
+          ))}
+        </p>
+      )}
       <p className="flex items-start gap-1.5">
-        {check.status === 'open' ? (
+        {check.thin ? (
+          <CircleHelp size={14} className="mt-0.5 shrink-0" style={{ color: BRAND.accent }} aria-hidden="true" />
+        ) : check.status === 'open' ? (
           <CircleCheck size={14} className="mt-0.5 shrink-0" style={{ color: BRAND.green }} aria-hidden="true" />
         ) : check.status === 'narrowed' ? (
           <Scissors size={14} className="mt-0.5 shrink-0" style={{ color: BRAND.accent }} aria-hidden="true" />
@@ -404,6 +434,11 @@ function PointEvidence({ point, onOpenPaper }: { point: SubproblemPoint; onOpenP
           </span>{' '}
           {check.note}
           {check.status === 'narrowed' && point.original && <span className="mt-0.5 block text-ink-3">Before the check: {point.original}</span>}
+          {check.thin && (
+            <span className="mt-0.5 block font-medium" style={{ color: BRAND.accentHover }}>
+              Weak check: few papers could be read for this one. Search for it yourself before relying on it.
+            </span>
+          )}
         </span>
       </p>
       {check.closest.length > 0 && (

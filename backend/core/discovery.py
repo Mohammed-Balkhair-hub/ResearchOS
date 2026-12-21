@@ -69,6 +69,7 @@ class Sources:
         self._arxiv_lock = asyncio.Lock()
         self._s2_last = 0.0
         self._arxiv_last = 0.0
+        self._arxiv_failures = 0
         self._s2_failures = 0
         self.s2_disabled = False
         self.oa_disabled = False
@@ -347,16 +348,25 @@ class Sources:
             "sortOrder": "descending",
         }
         async with self._arxiv_lock:  # arXiv asks for one request every three seconds
+            # Requests queue behind this lock. When arXiv stops answering, each one would wait out its
+            # own timeout in turn; after three failures in a row, skip it for two minutes instead.
+            if self._arxiv_failures >= 3 and time.monotonic() - self._arxiv_last < 120:
+                return None
             wait = 3.1 - (time.monotonic() - self._arxiv_last)
             if wait > 0:
                 await asyncio.sleep(wait)
             self._arxiv_last = time.monotonic()
             try:
-                res = await self.http.get(ARXIV, params=params)
+                res = await self.http.get(ARXIV, params=params, timeout=20.0)
                 res.raise_for_status()
-                return ET.fromstring(res.text)
-            except (httpx.HTTPError, ET.ParseError):
+                root = ET.fromstring(res.text)
+            except (httpx.HTTPError, ET.ParseError) as exc:
+                self._arxiv_failures += 1
+                if self._arxiv_failures == 3:
+                    self._log(f"arXiv is not answering ({type(exc).__name__}); pausing arXiv searches for two minutes.", "warn")
                 return None
+            self._arxiv_failures = 0
+            return root
 
     async def arxiv_search(self, query: str, max_results: int = 25, newest_first: bool = False, any_term: bool = False) -> list[PaperRecord]:
         """Every word must match by default. If that finds nothing (a misspelling, one word too many),
