@@ -121,6 +121,8 @@ class FakeLLM(LLMClient):
                         {"point": "Stub open aspect E.", "n": third, "basis": "limitation", "quote": "words that are not in the paper at all", "check_queries": queries},
                     ],
                     "crowded": False}
+        if schema == "LLMDuplicates":
+            return {"groups": []}  # the stub's points are all different; tests that merge supply their own answer
         if schema == "LLMPointCheck":
             claim = re.search(r"<claim>(.*?)</claim>", prompt, re.S)
             text = claim.group(1) if claim else ""

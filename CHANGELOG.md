@@ -11,6 +11,9 @@ All notable changes to ResearchOS are recorded here. The format follows
 - **Re-check gaps.** Runs only the checks of a stored frontier scan again, in a couple of
   minutes, and keeps the scan. By default it covers the gaps whose check was weak or never ran;
   with none of those, every gap. It also works on scans made before gaps were checked.
+- **Repeated gaps are merged.** When the same bottleneck is listed twice in a sub-problem, from
+  two angles, the two become one gap before the check, with both labels and every paper and
+  quote kept. Two different limitations of the same paper are left apart.
 - **A warning when gaps were not really checked.** If a paper index refused or stopped answering
   during the checks, the Frontier screen says how many gaps are affected and why (for example,
   OpenAlex's free daily allowance was used up), with a shortcut to Settings and to the re-check.

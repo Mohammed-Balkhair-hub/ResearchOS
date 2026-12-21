@@ -11,10 +11,12 @@ This module therefore goes deeper, one sub-problem at a time:
                   say is still open: limitations, failure cases, future work (no model involved).
   4. Assess       what is solved and what is open, oldest paper first, from those passages plus the
                   way the papers judge each other where they cite one another (workhorse tier).
-  5. Verify       every open point: search for work that already does it, in this sub-field's
+  5. Merge        open points that state the same bottleneck twice into one, keeping every paper,
+                  quote and label of both.
+  6. Verify       every open point: search for work that already does it, in this sub-field's
                   vocabulary and a neighbouring one. Solved → ruled out and kept on record with the
                   paper that did it. Partly solved → narrowed to what is left. Only the rest stay.
-  6. Select       the frontier: sub-problems that are young, still accelerating and have open
+  7. Select       the frontier: sub-problems that are young, still accelerating and have open
                   aspects that survived. Their key papers are merged into the map.
 
 The scan stops there on purpose. It does not write research ideas: its output is the set of open
@@ -35,7 +37,7 @@ from .discovery import SourceUnavailable
 from .llm_client import BudgetExceeded, LLMError
 from .runtime import RunContext
 from .schemas import (
-    LLMPointCheck, LLMSubfieldAssessment, LLMSubproblems, PaperRecord,
+    LLMDuplicates, LLMPointCheck, LLMSubfieldAssessment, LLMSubproblems, PaperRecord,
 )
 from .synthesis_agents import _digest, _listing, _map_overview, _rank_by_similarity
 
@@ -402,6 +404,8 @@ async def assess(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]]
                 "  · A limitation stated by an older paper is open only if no later listed paper addresses it. If one does, it is solved.\n"
                 "  · Prefer points backed by full text over points backed by an abstract.\n"
                 "  · Be specific (a condition, a scale, a data regime, a guarantee), never generic ('more evaluation').\n"
+                "  · List each bottleneck ONCE. If it shows up from two angles (a paper's future-work remark and a trade-off, or two "
+                "papers saying it differently), write one point, pick the basis that fits best and put the other papers under also.\n"
                 "  · A point must be about this sub-problem within the field. Skip what only concerns another field. A paper that "
                 "applies the field's methods to one narrow domain (one medical procedure, one device) speaks for that domain only.\n"
                 "  · n is the paper whose own text states the point, and quote copies those words exactly.\n"
@@ -475,12 +479,119 @@ async def assess(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]]
                     "check": {"status": "unchecked", "screened": 0, "note": "", "closest": [], "thin": False},
                 })
             # Strongest evidence first: said by several papers, said by one, said by none.
-            sub["open"].sort(key=lambda pt: ("corroborated", "single", "inferred").index(pt["support"]))
+            sub["open"].sort(key=lambda pt: _SUPPORT_ORDER.index(pt["support"]))
             crowded = result.crowded
     sub["crowded"] = crowded
     sub["pool_ids"] = [pid for pid, _ in pool[:40]]  # lets the checks be run again later without repeating the scan
     sub["key_papers"] = [_as_prior(ctx, pid, rec, in_map) for pid, rec in pool[:6]]
     sub["is_frontier"] = False
+
+
+# ───────────────────────────── Merge points that say the same thing ─────────────────────────────
+
+_SUPPORT_ORDER = ("corroborated", "single", "inferred")
+
+
+def _content_words(text: str) -> set[str]:
+    return {t for t in query_builder.tokenize(text) if t not in query_builder.STOPWORDS and len(t) > 2}
+
+
+def _stating(pt: dict) -> list[tuple[str, str]]:
+    """(paper title, quote) for every paper that states the point, its main paper first."""
+    out = [(pt["paper"]["title"], pt.get("quote", ""))] if pt.get("paper") else []
+    return out + [(a["title"], a.get("quote", "")) for a in pt.get("also_in") or []]
+
+
+def duplicate_candidates(points: list[dict]) -> list[tuple[int, int]]:
+    """Pairs that could be one bottleneck stated twice: they rest on a common paper, or share most
+    of their wording. Sharing a paper is not enough to merge (one paper can have two different
+    limitations), so these are only the pairs worth asking about."""
+    pairs = []
+    for i in range(len(points)):
+        for j in range(i + 1, len(points)):
+            a, b = points[i], points[j]
+            papers = {t for t, _ in _stating(a)} & {t for t, _ in _stating(b)}
+            wa, wb = _content_words(a["point"]), _content_words(b["point"])
+            if papers or len(wa & wb) / max(1, min(len(wa), len(wb))) >= 0.5:
+                pairs.append((i, j))
+    return pairs
+
+
+def _merge(members: list[dict], wording: str) -> dict:
+    """One point from several that state the same bottleneck. Nothing is lost: every paper, every
+    quote and every label of the members is kept on the merged point."""
+    members = sorted(members, key=lambda pt: _SUPPORT_ORDER.index(pt["support"]))
+    base = dict(members[0])
+    quotes: dict[str, list[str]] = {}   # paper title → its quotes, in order of first mention
+    refs: dict[str, dict] = {}
+    for pt in members:
+        if pt.get("paper"):
+            refs.setdefault(pt["paper"]["title"], pt["paper"])
+        for a in pt.get("also_in") or []:
+            refs.setdefault(a["title"], {k: v for k, v in a.items() if k != "quote"})
+        for title, quote in _stating(pt):
+            kept = quotes.setdefault(title, [])
+            if quote and quote not in kept:
+                kept.append(quote)
+    main = base["paper"]["title"] if base.get("paper") else None
+    if main:
+        base["quote"] = (quotes[main] or [""])[0]
+        base["more_quotes"] = quotes[main][1:3]
+    base["also_in"] = [{**refs[t], "quote": (quotes[t] or [""])[0]} for t in quotes if t != main][:3]
+    base["support"] = "corroborated" if len(quotes) > 1 else "single" if quotes else "inferred"
+    base["scope"] = "specific" if base["support"] == "single" else "field"
+    base["point"] = wording.strip() or base["point"]
+    base["also_basis"] = [b for b in dict.fromkeys(pt["basis"] for pt in members) if b != base["basis"]]
+    base["merged_from"] = [pt["point"] for pt in members]
+    # One query from each angle: the angles are what made the same bottleneck look like two.
+    firsts = [pt["queries"][0] for pt in members if pt.get("queries")]
+    base["queries"] = list(dict.fromkeys(firsts + [q for pt in members for q in pt.get("queries") or []]))[:2]
+    base["near_solved"] = next((pt["near_solved"] for pt in members if pt.get("near_solved")), None)
+    return base
+
+
+async def merge_duplicates(ctx: RunContext, sub: dict) -> int:
+    """Fold open points that state the same bottleneck into one, before they are checked. Returns how many points went away."""
+    points = sub["open"]
+    pairs = duplicate_candidates(points)
+    if not pairs:
+        return 0
+    lines = []
+    for i, pt in enumerate(points, start=1):
+        said = "; ".join(f"“{q}” ({t[:70]})" if q else t[:70] for t, q in _stating(pt)) or "no paper states it"
+        lines.append(f"[{i}] ({pt['basis'].replace('_', ' ')}) {pt['point']}\n    evidence: {said}")
+    try:
+        result = await ctx.llm.structured(
+            "workhorse", LLMDuplicates,
+            f"Sub-problem: {sub['name']}\n\nThese open points were drawn from its papers. The same bottleneck may be listed twice, "
+            "seen from two angles (once as a paper's future work and once as a trade-off, for example).\n\n"
+            + "\n".join(lines)
+            + "\n\nPairs worth a look: " + ", ".join(f"{i + 1} & {j + 1}" for i, j in pairs) + ".\n\n"
+            "Two points are the same only if solving one would solve the other. Two different limitations of the same paper are "
+            "NOT the same, and neither are a problem and one of its special cases. Group only points that are the same and "
+            "give one sentence that states the bottleneck once; leave every other point out. Return no groups if none are the same.",
+            system="You are a careful editor removing repetition from a research summary. Merging two different problems loses one of them, so merge only when sure.",
+            purpose="frontier_merge", ctx=ctx.billing, max_tokens=1500,
+        )
+    except BudgetExceeded:
+        raise
+    except LLMError as exc:
+        ctx.log(f"Could not look for repeated gaps in “{sub['name']}”: {exc}", "warn")
+        return 0
+    worth = {i for pair in pairs for i in pair}
+    taken: set[int] = set()
+    merged: dict[int, dict] = {}  # position of a group's first member → the merged point
+    for group in result.groups:
+        members = [n - 1 for n in dict.fromkeys(group.members) if 1 <= n <= len(points) and n - 1 in worth and n - 1 not in taken]
+        if len(members) < 2:
+            continue
+        taken.update(members)
+        merged[min(members)] = _merge([points[i] for i in members], group.merged)
+    if not merged:
+        return 0
+    sub["open"] = [merged.get(i, pt) for i, pt in enumerate(points) if i in merged or i not in taken]
+    sub["open"].sort(key=lambda pt: _SUPPORT_ORDER.index(pt["support"]))
+    return len(points) - len(sub["open"])
 
 
 def score(sub: dict, pool: list[tuple[str, PaperRecord]]) -> None:
@@ -819,6 +930,9 @@ async def run(ctx: RunContext) -> dict:
     ctx.progress("Assessing what is solved and what is open", 0.42)
     await asyncio.gather(*(assess(ctx, s, pools[s["id"]]) for s in subs))
     stats["fulltext"] = sum(s["evidence"]["fulltext"] for s in subs)
+    folded = sum(await asyncio.gather(*(merge_duplicates(ctx, s) for s in subs)))
+    if folded:
+        ctx.log(f"Merged {folded} open point{'s' if folded != 1 else ''} that stated the same bottleneck as another one.")
     proposed = sum(len(s["open"]) for s in subs)
 
     ctx.progress("Checking each open point against the literature", 0.55)

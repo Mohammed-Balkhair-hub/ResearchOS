@@ -522,6 +522,59 @@ def test_a_subproblem_is_searched_inside_the_field_and_its_namesakes_elsewhere_a
     assert "Absolute metric scale from defocus" in titles  # "depth" only in its abstract still counts
 
 
+def test_the_same_bottleneck_listed_twice_becomes_one_gap_and_different_ones_stay_apart(db):
+    config.reset_cache()
+    wid = db.create_workspace("t", "monocular depth estimation", "", {})
+
+    def ref(title):
+        return {"title": title, "url": "", "year": 2025, "source": "arxiv", "paper_id": None, "overlap": ""}
+
+    def point(text, basis, paper, quote, also=(), queries=()):
+        return {"point": text, "basis": basis, "paper": ref(paper) if paper else None, "quote": quote, "grounded": "fulltext" if paper else "set",
+                "support": "corroborated" if also else "single" if paper else "inferred", "scope": "field",
+                "also_in": [{**ref(t), "quote": q} for t, q in also], "queries": list(queries), "near_solved": None, "source_id": None,
+                "check": {"status": "unchecked", "screened": 0, "note": "", "closest": [], "thin": False}}
+
+    sub = {"name": "Boundary Refinement", "open": [
+        # One bottleneck, seen twice in the same two papers: once as future work, once as a trade-off.
+        point("Diffusion-prior depth with sharp boundaries at real-time rates on edge hardware remains unshown.", "future_work", "DepthMaster",
+              "lightweight diffusion models for real-time applications", [("PRDE", "real-time inference is left to future work")], ["real-time diffusion depth edge"]),
+        point("No model matches the diffusion prior's boundary sharpness at low inference cost.", "tradeoff", "DepthMaster",
+              "large parameter size limits its deployment on mobile devices", [("PRDE", "the sharpness comes at a high inference cost")], ["efficient sharp depth distillation"]),
+        # Two different limitations of one paper: they share the paper, and must not be merged.
+        point("Normal-depth consistency breaks when the normal estimator is unstable.", "limitation", "STATIC", "depends on the quality of surface normal estimation"),
+        point("Temporal consistency is enforced over two adjacent frames only.", "limitation", "STATIC", "using only two adjacent frames"),
+        point("Thin structures in aerial imagery are not evaluated by any listed paper.", "unexplored", None, ""),
+    ]}
+    assert frontier.duplicate_candidates(sub["open"]) == [(0, 1), (2, 3)]  # the last point shares nothing with the others
+
+    class Editor(FakeLLM):
+        def _answer(self, schema, prompt, purpose):
+            if schema == "LLMDuplicates":
+                assert "Pairs worth a look: 1 & 2, 3 & 4." in prompt
+                return {"groups": [{"members": [1, 2], "merged": "Diffusion-prior depth is sharp at boundaries but too heavy for real-time use on edge devices."},
+                                   {"members": [5, 9], "merged": "nonsense"}, {"members": [4], "merged": "alone"}]}
+            return super()._answer(schema, prompt, purpose)
+
+    llm = Editor(db)
+    ctx, _ = _ctx(db, llm, FakeSources(), wid, "gaps")
+    assert asyncio.run(frontier.merge_duplicates(ctx, sub)) == 1
+    merged, *rest = sub["open"]
+    assert merged["point"].startswith("Diffusion-prior depth is sharp") and len(merged["merged_from"]) == 2
+    assert merged["basis"] == "future_work" and merged["also_basis"] == ["tradeoff"]  # both labels are kept
+    # Nothing is lost: both of DepthMaster's quotes, PRDE as the second paper, and a search query from each angle.
+    assert merged["quote"] == "lightweight diffusion models for real-time applications"
+    assert merged["more_quotes"] == ["large parameter size limits its deployment on mobile devices"]
+    assert [(a["title"], a["quote"]) for a in merged["also_in"]] == [("PRDE", "real-time inference is left to future work")]
+    assert merged["support"] == "corroborated" and merged["queries"] == ["real-time diffusion depth edge", "efficient sharp depth distillation"]
+    assert [p["point"][:22] for p in rest] == ["Normal-depth consisten", "Temporal consistency i", "Thin structures in aer"]
+
+    # With nothing left that could be a repeat of anything else, the model is not asked at all.
+    sub["open"] = [sub["open"][0], sub["open"][3]]
+    asked = llm.calls.count("frontier_merge")
+    assert asyncio.run(frontier.merge_duplicates(ctx, sub)) == 0 and llm.calls.count("frontier_merge") == asked
+
+
 def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
     config.reset_cache()
     config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
@@ -539,7 +592,7 @@ def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
     assert all(s["open"] and s["key_papers"] for s in subs)
     assert [s["frontier_score"] for s in subs] == sorted((s["frontier_score"] for s in subs), reverse=True)
     assert {"type": "gaps_updated"} in events
-    assert {"frontier_decompose", "frontier_assess", "frontier_verify"} <= set(llm.calls)
+    assert {"frontier_decompose", "frontier_assess", "frontier_merge", "frontier_verify"} <= set(llm.calls)
     assert not {"frontier_claims", "idea_critique"} & set(llm.calls)
 
     # Every open point was checked by a search before being shown.

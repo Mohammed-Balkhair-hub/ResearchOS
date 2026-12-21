@@ -374,6 +374,12 @@ export interface SubproblemPoint {
   scope?: 'field' | 'specific';
   /** Other papers that state the same problem, each with its own words. */
   also_in?: (PriorWork & { quote?: string })[];
+  /** Set when this gap was merged from several points that stated the same bottleneck: their wordings, */
+  merged_from?: string[];
+  /** the labels of the other points, */
+  also_basis?: OpenBasis[];
+  /** and further quotes from the main paper. */
+  more_quotes?: string[];
   /** A paper the model named whose text does not contain the words it quoted. */
   unverified_source?: PriorWork | null;
   /** The solved aspect closest to this point, and what the point needs that it does not deliver. */

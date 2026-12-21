@@ -467,6 +467,17 @@ class LLMSubfieldAssessment(BaseModel):
     crowded: bool = Field(default=False, description="True if many groups are publishing near-identical incremental variants")
 
 
+class LLMSameGap(BaseModel):
+    members: list[int] = Field(description="Numbers of the listed points that state the same bottleneck (two or more)")
+    merged: str = Field(default="", description="One sentence stating that bottleneck once, as specific as the most specific member")
+
+
+class LLMDuplicates(BaseModel):
+    """Which of a sub-problem's open points are the same bottleneck stated twice."""
+
+    groups: list[LLMSameGap] = Field(default_factory=list, description="Only groups of points that are the same bottleneck; empty if none are")
+
+
 class LLMCheckFinding(BaseModel):
     n: int = Field(description="Search result number")
     relation: Literal["solves", "partial", "adjacent"] = "adjacent"

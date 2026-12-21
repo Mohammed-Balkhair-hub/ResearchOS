@@ -492,7 +492,9 @@ function PointEvidence({ point, onOpenPaper }: { point: SubproblemPoint; onOpenP
   return (
     <div className="mt-1.5 space-y-1.5 text-xs leading-relaxed text-ink-2">
       <p>
-        <span className="font-semibold text-ink">{point.basis ? BASIS[point.basis] : 'Open point'}</span>
+        <span className="font-semibold text-ink">
+          {[point.basis, ...(point.also_basis ?? [])].filter(Boolean).map((b) => BASIS[b as OpenBasis]).join(' · ') || 'Open point'}
+        </span>
         {` · ${where}`}
         {point.paper && (
           <>
@@ -501,7 +503,16 @@ function PointEvidence({ point, onOpenPaper }: { point: SubproblemPoint; onOpenP
           </>
         )}
       </p>
-      {point.quote && <blockquote className="border-l-2 border-line pl-2 italic text-ink-2">“{point.quote}”</blockquote>}
+      {[point.quote, ...(point.more_quotes ?? [])].filter(Boolean).map((q, i) => (
+        <blockquote key={i} className="border-l-2 border-line pl-2 italic text-ink-2">
+          “{q}”
+        </blockquote>
+      ))}
+      {(point.merged_from?.length ?? 0) > 1 && (
+        <p className="text-ink-3" title={point.merged_from?.join('\n\n')}>
+          Merged from {point.merged_from?.length} points that stated this same bottleneck.
+        </p>
+      )}
       {(point.also_in ?? []).map((p, i) => (
         <div key={i}>
           <span className="text-ink-3">Also stated by </span>
