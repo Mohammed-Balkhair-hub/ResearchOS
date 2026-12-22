@@ -22,7 +22,7 @@ sys.path.insert(0, str(BACKEND / "tests"))
 _tmp = tempfile.mkdtemp(prefix="researchos-test-")
 os.environ["RESEARCHOS_DATA_DIR"] = _tmp
 
-from core import config, frontier, frontier_view, graph_auditor, pairing, pdf_extractor, pipeline, query_builder, study, watch  # noqa: E402
+from core import config, frontier, frontier_view, graph_auditor, ideas, pairing, pdf_extractor, pipeline, query_builder, study, watch  # noqa: E402
 from core.db import Database  # noqa: E402
 from core.llm_client import LLMClient, LLMError, _Reply, extract_json  # noqa: E402
 from core.runtime import RunContext  # noqa: E402
@@ -695,7 +695,7 @@ def test_a_gap_reads_as_a_level_a_title_and_plain_words_and_the_scan_exports_as_
     # Nothing is asked of the model again while the gaps keep their wording.
     asked = llm.calls.count("frontier_explain")
     ctx, events = _ctx(db, llm, sources, wid, "explain")
-    assert asyncio.run(frontier_view.explain_stored(ctx)) == {"subproblems": 0, "written": 0, "missing": 0}
+    assert asyncio.run(frontier_view.explain_stored(ctx)) == {"subproblems": 0, "written": 0, "missing": 0, "brief": False}
     assert llm.calls.count("frontier_explain") == asked
 
     # A re-check rewords a gap: its summary described the earlier wording and is written again. A gap the
@@ -703,7 +703,7 @@ def test_a_gap_reads_as_a_level_a_title_and_plain_words_and_the_scan_exports_as_
     sub = subs[0]
     sub["open"][0]["point"] = "Stub open aspect A, never summarised by the stub model."
     db.save_subproblem(wid, sub)
-    assert asyncio.run(frontier_view.explain_stored(ctx)) == {"subproblems": 1, "written": 3, "missing": 1}
+    assert asyncio.run(frontier_view.explain_stored(ctx)) == {"subproblems": 1, "written": 3, "missing": 1, "brief": False}
     stored = db.subproblems(wid)[0]
     assert not {"title", "plain", "plain_of"} & set(stored["open"][0]) and stored["open"][1]["title"] == "Stub title 2"
     assert {"type": "gaps_updated"} in events and frontier_view.needs_plain(stored)
@@ -726,6 +726,99 @@ def test_a_gap_reads_as_a_level_a_title_and_plain_words_and_the_scan_exports_as_
     assert frontier_view.present(db.subproblems(old))[0]["open"][0]["level"] == "unverified"
     legacy = frontier_view.brief(db, old)["markdown"]
     assert "#### 1.1 A gap nobody checked. · Not verified" in legacy and "not checked against the literature" in legacy and "None" not in legacy
+
+
+def test_ideas_are_proposed_for_a_gap_searched_for_and_the_stress_test_knows_the_scan(db):
+    config.reset_cache()
+    config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
+    llm, sources = FakeLLM(db), FakeSources()
+    wid = db.create_workspace("t", "sparse autoencoders interpretability", "", {"max_seeds": 8, "max_nodes": 20})
+    ctx, _ = _ctx(db, llm, sources, wid, "build")
+    asyncio.run(pipeline.run_build(ctx, {"skip_audit": True, "skip_extract": True}))
+    ctx, _ = _ctx(db, llm, sources, wid, "gaps")
+    asyncio.run(pipeline.run_gaps(ctx, {}))
+    assert "ideas_propose" not in llm.calls  # the scan still writes no ideas: they are asked for
+    sub = db.subproblems(wid)[0]
+    gap = sub["open"][0]
+
+    # The scan ends with the field in one minute. A glossary term that is not in the scan is not shown.
+    field = db.frontier_brief(wid)
+    assert (field["goal"], field["approaches"], field["settled"]) == ("Stub: what the field is after.", ["Stub approach one.", "Stub approach two."], "Stub: what is settled.")
+    assert field["terms"] == [{"term": "Stub open aspect", "meaning": "Stub: a placeholder gap."}] and field["written_at"]
+    exported = frontier_view.brief(db, wid)["markdown"]
+    assert "## The field in one minute" in exported and "- **Stub open aspect**: Stub: a placeholder gap." in exported and "**Where the activity is:** Stub" in exported
+    # A stored scan without one gets it from the job that writes plain summaries; a failure leaves the scan as it is.
+    db.save_frontier_brief(wid, None)
+    ctx, _ = _ctx(db, llm, sources, wid, "explain")
+    assert asyncio.run(frontier_view.explain_stored(ctx)) == {"subproblems": 0, "written": 0, "missing": 0, "brief": True} and db.frontier_brief(wid)["goal"]
+
+    # Ideas for one gap. The model is given what the scan knows about it, numbered so an idea can say what it rests on.
+    ctx, events = _ctx(db, llm, sources, wid, "ideas")
+    asyncio.run(pipeline.run_ideas(ctx, {"subproblem_id": sub["id"], "gap": gap["point"]}))
+    asked = llm.prompts["ideas_propose"]
+    for needle in (
+        "[G1] Stub open aspect A.", "how open: Wide open; stated by 2 papers, each in its own words", f"stated by {gap['paper']['title']}",
+        "nearest solved work: Stub solved aspect, offline only.", "what the gap needs beyond it: Stub: the streaming case is not covered.",
+        "ALREADY SOLVED in this sub-problem (do not propose these again):", "RULED OUT (looked open until a search found the paper that does it; do not propose these):",
+        "- Stub open aspect C, already solved elsewhere. Done by", "Other open points of this sub-problem (context, not targets):",
+        "HOW THE KEY PAPERS OF THIS NICHE WORK:\n[K1] ", "SOLVED IN OTHER SUB-PROBLEMS of this field:\n[S1] (Synthetic Sub-Problem",
+    ):
+        assert needle in asked, needle
+    assert "[G2]" not in asked and "THE RESEARCHER'S OWN NOTES" not in asked
+
+    # Each candidate is searched for before it is kept. Done already: dropped, on record with the paper. Partly done:
+    # kept with the closest work and what the idea still adds. The same idea twice counts once.
+    batch = db.idea_batches(wid)[0]
+    assert batch["candidates"] == 3 and batch["origin"]["kind"] == "gap" and batch["origin"]["subproblem_name"] == sub["name"]
+    assert batch["origin"]["gaps"] == [{"point": gap["point"], "title": gap["title"]}]
+    first, second = batch["ideas"]
+    assert (first["title"], first["route"], first["borrowed_from"], first["gap"], first["gap_title"]) == ("Stub idea: a fresh mechanism", "transfer", "[M1]", gap["point"], gap["title"])
+    assert first["check"]["verdict"] == "novel" and first["check"]["screened"] >= ideas.THIN_SEARCH and not first["check"]["thin"] and first["critique"] is None
+    assert first["check"]["queries"][0].startswith("sparse autoencoders features") and first["check"]["queries"][1] == "dictionary learning features"
+    assert (second["title"], second["route"]) == ("Stub idea that is partly done", "other")  # an unknown route and a gap number out of range are tolerated
+    assert second["check"]["verdict"] == "partly_done" and second["check"]["difference"] == "Stub: the other half is new." and second["check"]["closest"][0]["overlap"] == "Stub: covers half."
+    assert second["gap"] == gap["point"]
+    (dropped,) = batch["dropped"]
+    assert dropped["title"] == "Stub idea that is already done" and dropped["done_by"]["title"] and dropped["done_by"]["overlap"] == "Stub: this paper does it."
+    assert {"type": "ideas_done", "id": batch["id"]} in events and {"ideas_propose", "ideas_check"} <= set(llm.calls)
+    assert "<gap>Stub open aspect A.</gap>" in llm.prompts["ideas_check"]
+
+    # For a whole sub-problem the request covers its strongest gaps; inside a study it also reads the reader's notes.
+    asyncio.run(pipeline.run_ideas(ctx, {"subproblem_id": sub["id"]}))
+    whole = db.idea_batches(wid)[0]
+    assert whole["origin"]["kind"] == "subproblem" and [g["point"] for g in whole["origin"]["gaps"]][0] == gap["point"] and len(whole["origin"]["gaps"]) == ideas.MAX_TARGETS
+    assert "[G3] " in llm.prompts["ideas_propose"] and "TARGET GAPS" in llm.prompts["ideas_propose"]
+    sid = study.create(db, wid, sub["id"], gap["point"], None)
+    db.update_study(sid, overview_note="My own observation: the streaming case breaks on long inputs.")
+    asyncio.run(pipeline.run_ideas(ctx, {"study_id": sid}))
+    mine = db.idea_batches(wid)[0]
+    assert mine["origin"]["kind"] == "study" and mine["origin"]["study_id"] == sid and mine["origin"]["gaps"][0]["point"] == gap["point"]
+    assert "THE RESEARCHER'S OWN NOTES" in llm.prompts["ideas_propose"] and "My own observation: the streaming case breaks" in llm.prompts["ideas_propose"]
+    assert len(db.idea_batches(wid)) == 3
+    for options, message in (({"subproblem_id": sub["id"], "gap": "A gap that a re-check reworded."}, "no longer in the scan"),
+                             ({"subproblem_id": "nope"}, "not in the current scan"), ({"study_id": "nope"}, "Study not found")):
+        with pytest.raises(pipeline.PipelineError, match=message):
+            asyncio.run(pipeline.run_ideas(ctx, options))
+
+    # The stress test of a proposed idea is told what the scan established next to it, reads the papers behind
+    # those verdicts as prior work, and its verdict is kept on the idea.
+    ctx, events = _ctx(db, llm, sources, wid, "critique")
+    asyncio.run(pipeline.run_critique(ctx, {"batch_id": batch["id"], "idea_id": first["id"]}))
+    critique = db.critiques(wid)[0]
+    assert db.idea_batch(wid, batch["id"])["ideas"][0]["critique"] == {"id": critique["id"], "verdict": critique["verdict"], "summary": critique["summary"]}
+    assert critique["title"] == first["title"] and critique["used_scan"] and {"type": "ideas_updated"} in events
+    review = llm.prompts["idea_critique"]
+    assert "What the author's own frontier scan established in this area." in review and "- OPEN (Wide open) in " in review
+    assert "- SOLVED in " in review and "- RULED OUT in " in review and "“Stub open aspect C, already solved elsewhere.” is already done by" in review
+    assert f"[1] {sub['ruled_out'][0]['solved_by']['title']}" in review or any(f"] {s['ruled_out'][0]['solved_by']['title']}" in review for s in db.subproblems(wid))
+    with pytest.raises(pipeline.PipelineError, match="no longer stored"):
+        asyncio.run(pipeline.run_critique(ctx, {"batch_id": batch["id"], "idea_id": "gone"}))
+    # An idea of the reader's own gets the same context when the scan has something next to it, and none when it has not.
+    text, known = ideas.frontier_context(db, wid, "A new way to handle the open aspect of streaming inputs")
+    assert "OPEN (" in text and known
+    assert ideas.frontier_context(db, wid, "Quantum annealing schedules for protein folding hardware") == ("", [])
+    asyncio.run(pipeline.run_critique(ctx, {"idea": "Quantum annealing schedules for protein folding on superconducting hardware."}))
+    assert not db.critiques(wid)[0]["used_scan"] and "frontier scan established" not in llm.prompts["idea_critique"]
 
 
 def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
@@ -1332,7 +1425,7 @@ def test_study_routes_matrix_editing_and_exports_over_http():
     with TestClient(main.create_app(), base_url="http://127.0.0.1:8787", client=("127.0.0.1", 50000)) as c:
         ws = c.post("/api/workspaces", json={"query": "graph neural networks for molecules"}).json()
         base = f"/api/workspaces/{ws['id']}"
-        assert c.get(f"{base}/frontier").json() == {"subproblems": [], "updated_at": None}
+        assert c.get(f"{base}/frontier").json() == {"subproblems": [], "updated_at": None, "brief": None}
         assert c.get(f"{base}/frontier/brief").status_code == 404  # nothing scanned, nothing to export
         assert c.post(f"{base}/studies", json={"focus": "x"}).status_code == 422
         st = c.post(f"{base}/studies", json={"focus": "Message passing fails on long-range interactions in large molecules"}).json()
@@ -1408,6 +1501,15 @@ def test_study_routes_matrix_editing_and_exports_over_http():
         pack = c.get(f"{base}/frontier/brief?detail=compact").json()
         assert (pack["subproblems"], pack["gaps"]) == (1, 1) and "**Reach beyond a few bonds.**" in pack["markdown"] and "Open, others are close" in pack["markdown"]
         assert c.get(f"{base}/export/json").json()["frontier"][0]["open"][0]["level"] == "close_work"
+
+        # Proposed ideas are listed newest first; one idea can be removed, and a batch goes with its last idea.
+        assert c.get(f"{base}/ideas").json() == []
+        db.save_idea_batch(ws["id"], {"id": "i1", "origin": {"kind": "gap"}, "ideas": [{"id": "d1", "title": "One"}, {"id": "d2", "title": "Two"}], "dropped": [], "created_at": "2026-01-01T00:00:00Z"})
+        assert c.delete(f"{base}/ideas/i1?idea=d1").status_code == 204 and [i["id"] for i in c.get(f"{base}/ideas").json()[0]["ideas"]] == ["d2"]
+        assert c.delete(f"{base}/ideas/i1?idea=d2").status_code == 204 and c.get(f"{base}/ideas").json() == []
+        db.save_idea_batch(ws["id"], {"id": "i2", "origin": {"kind": "gap"}, "ideas": [{"id": "d3", "title": "Three"}], "dropped": [], "created_at": "2026-01-02T00:00:00Z"})
+        assert c.delete(f"{base}/ideas/i2").status_code == 204 and c.get(f"{base}/ideas").json() == []
+        assert c.post(f"{base}/jobs", json={"kind": "brainstorm"}).status_code == 422
 
         assert c.post(f"{base}/jobs", json={"kind": "study_plan", "options": {"study_id": "missing"}}).status_code == 200  # fails inside the job, reported on the socket
         assert c.delete(f"{sbase}/papers/{pid}").json()["papers"] == []

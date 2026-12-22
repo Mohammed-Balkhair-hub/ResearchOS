@@ -792,7 +792,8 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
     @app.get("/api/workspaces/{wid}/frontier")
     async def get_frontier(wid: str) -> dict:
         ws_or_404(wid)
-        return {"subproblems": frontier_view.present(db().subproblems(wid)), "updated_at": db().subproblems_updated_at(wid)}
+        return {"subproblems": frontier_view.present(db().subproblems(wid)), "updated_at": db().subproblems_updated_at(wid),
+                "brief": db().frontier_brief(wid)}
 
     @app.get("/api/workspaces/{wid}/frontier/brief")
     async def frontier_brief(wid: str, detail: str = "full") -> dict:
@@ -951,6 +952,23 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
     async def get_critiques(wid: str) -> list[dict]:
         ws_or_404(wid)
         return db().critiques(wid)
+
+    @app.get("/api/workspaces/{wid}/ideas")
+    async def get_ideas(wid: str) -> list[dict]:
+        ws_or_404(wid)
+        return db().idea_batches(wid)
+
+    @app.delete("/api/workspaces/{wid}/ideas/{bid}", status_code=204)
+    async def delete_ideas(wid: str, bid: str, idea: str | None = None) -> Response:
+        """Without `idea`, the whole batch; with it, that one idea (and the batch once it holds nothing)."""
+        batch = db().idea_batch(wid, bid)
+        if batch and idea:
+            batch["ideas"] = [i for i in batch["ideas"] if i["id"] != idea]
+            if batch["ideas"]:
+                db().save_idea_batch(wid, batch)
+                return Response(status_code=204)
+        db().delete_idea_batch(wid, bid)
+        return Response(status_code=204)
 
     @app.delete("/api/workspaces/{wid}/critiques/{cid}", status_code=204)
     async def delete_critique(wid: str, cid: str) -> Response:

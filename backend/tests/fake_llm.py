@@ -137,6 +137,38 @@ class FakeLLM(LLMClient):
             # One listed gap gets no summary, as a real model sometimes skips one: the gap must still be shown.
             return {"about": "Stub: what this sub-problem is after.",
                     "gaps": [{"n": n, "title": f"Stub title {n}.", "plain": f"Stub: gap {n} in plain words."} for n in nums if "never summarised" not in prompt or n != 1]}
+        if schema == "LLMFieldBrief":
+            # One term that is in the material and one that is not: only the first may reach the reader.
+            return {"goal": "Stub: what the field is after.", "approaches": ["Stub approach one.", "Stub approach two."], "settled": "Stub: what is settled.",
+                    "active": "Stub: where the activity is.",
+                    "terms": [{"term": "Stub open aspect", "meaning": "Stub: a placeholder gap."}, {"term": "quantum annealing", "meaning": "Not in the scan."}]}
+        if schema == "LLMIdeas":
+            gaps = [int(n) for n in re.findall(r"^\[G(\d+)\] ", prompt, flags=re.M)] or [1]
+            # Three candidates: one nobody has done, one a paper already does, one that is partly done.
+            return {"ideas": [
+                {"title": "Stub idea: a fresh mechanism", "pitch": "Stub: does what the closest work cannot.", "gap_n": gaps[0], "route": "transfer", "borrowed_from": "[M1]",
+                 "mechanism": "Stub: build it this way.", "why_it_could_work": "Stub: because of [K1].", "why_not_done": "Stub: nobody tried.",
+                 "experiment": "Stub: StubSet-1, baseline-A, accuracy.", "risk": "Stub: it may not converge.", "kill": "Stub: no gain over baseline-A.",
+                 "queries": ["sparse autoencoders features", "dictionary learning features"]},
+                {"title": "Stub idea that is already done", "pitch": "Stub: repeats existing work.", "gap_n": gaps[-1], "route": "reconcile",
+                 "mechanism": "Stub: the same as a published paper.", "why_it_could_work": "Stub.", "why_not_done": "Stub.", "experiment": "Stub.",
+                 "risk": "Stub.", "kill": "Stub.", "queries": ["sparse autoencoders features"]},
+                {"title": "Stub idea that is partly done", "pitch": "Stub: extends a published half.", "gap_n": 99, "route": "something else",
+                 "mechanism": "Stub: the other half.", "why_it_could_work": "Stub.", "why_not_done": "Stub.", "experiment": "Stub.",
+                 "risk": "Stub.", "kill": "Stub.", "queries": []},
+                {"title": "A mechanism fresh: stub idea", "pitch": "Stub: the first idea again in other words.", "mechanism": "Stub.", "why_it_could_work": "Stub.",
+                 "why_not_done": "Stub.", "experiment": "Stub.", "risk": "Stub.", "kill": "Stub."},
+            ]}
+        if schema == "LLMIdeaCheck":
+            idea = re.search(r"<idea>(.*?)</idea>", prompt, re.S)
+            text = idea.group(1) if idea else ""
+            if "already done" in text:
+                return {"verdict": "done", "solver_n": nums[0], "findings": [{"n": nums[0], "relation": "same", "note": "Stub: this paper does it."}],
+                        "difference": "", "note": "Stub: result 1 already does this."}
+            if "partly done" in text:
+                return {"verdict": "partly_done", "solver_n": 0, "findings": [{"n": nums[0], "relation": "partial", "note": "Stub: covers half."}],
+                        "difference": "Stub: the other half is new.", "note": "Stub: half exists."}
+            return {"verdict": "novel", "solver_n": 0, "findings": [], "difference": "", "note": "Stub: nothing found does this."}
         if schema == "LLMReadingPlan":
             # A deliberately uneven plan: the size follows the candidates, not a fixed number.
             stages = ["foundations", "core", "core", "frontier", "frontier", "evaluation", "context"]

@@ -1,21 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
 import { BookOpenCheck, Lightbulb, Radar, Swords } from 'lucide-react';
-import { api, type StudySummary } from '../api/client';
+import { api, type IdeaBatch, type JobOptions, type StudySummary } from '../api/client';
 import { errorMessage, relTime } from '../lib/format';
 import { useApp } from '../lib/store';
 import { EmptyState, ErrorState, LoadingState, ProgressBar } from '../lib/ui';
 import FrontierSection, { type StartStudy } from './ideas/FrontierSection';
+import IdeasSection from './ideas/IdeasSection';
 import StressSection from './ideas/StressSection';
 import StudyView from './StudyView';
 
-type Section = 'frontier' | 'studies' | 'stress';
+type Section = 'frontier' | 'studies' | 'ideas';
 
 /**
  * The Frontier tab: find where the field is open (Frontier), master a gap you chose (Studies),
- * and have an idea of your own attacked (Stress-test).
+ * and get ideas for a gap, or have one of your own attacked (Ideas).
  */
 export default function TabIdeas() {
-  const { currentId, versions, lastCritiqueId, openStudyId, openStudy, job, startJob, reportError, setSettingsOpen, toast } = useApp();
+  const { currentId, versions, lastCritiqueId, lastIdeasId, openStudyId, openStudy, job, startJob, reportError, setSettingsOpen, toast } = useApp();
+  const [ideas, setIdeas] = useState<IdeaBatch[] | null>(null);
+  const [ideasError, setIdeasError] = useState<string | null>(null);
+  const [report, setReport] = useState<{ id: string; at: number } | null>(null);
   const [section, setSection] = useState<Section>('frontier');
   const [studies, setStudies] = useState<StudySummary[] | null>(null);
   const [studiesError, setStudiesError] = useState<string | null>(null);
@@ -32,10 +36,31 @@ export default function TabIdeas() {
     }
   }, [currentId, reportError]);
 
+  const loadIdeas = useCallback(async () => {
+    if (!currentId) return;
+    try {
+      setIdeas(await api.listIdeas(currentId));
+      setIdeasError(null);
+    } catch (err) {
+      if ((err as { status?: number }).status === 401) reportError(err);
+      else setIdeasError(errorMessage(err));
+    }
+  }, [currentId, reportError]);
+
   useEffect(() => {
     setStudies(null);
+    setIdeas(null);
     setSection('frontier');
   }, [currentId]);
+
+  useEffect(() => {
+    void loadIdeas();
+  }, [loadIdeas, versions.ideas]);
+
+  // Ideas just arrived: show them.
+  useEffect(() => {
+    if (lastIdeasId) setSection('ideas');
+  }, [lastIdeasId]);
 
   useEffect(() => {
     void loadStudies();
@@ -43,7 +68,7 @@ export default function TabIdeas() {
 
   // A stress test just finished: bring its report into view.
   useEffect(() => {
-    if (lastCritiqueId) setSection('stress');
+    if (lastCritiqueId) setSection('ideas');
   }, [lastCritiqueId]);
 
   const startStudy: StartStudy = async (body) => {
@@ -63,13 +88,29 @@ export default function TabIdeas() {
     }
   };
 
+  /** Ask for ideas on a gap, a sub-problem or a study. They arrive in the Ideas section. */
+  const askIdeas = async (options: JobOptions) => {
+    if (await startJob('ideas', options)) {
+      if (openStudyId) toast('info', 'Proposing ideas for this gap. They will be under Frontier, Ideas.');
+      else setSection('ideas');
+    }
+  };
+
   if (!currentId) return null;
 
   if (openStudyId) {
+    const mine = (ideas ?? []).filter((b) => b.origin.study_id === openStudyId).reduce((n, b) => n + b.ideas.length, 0);
     return (
       <StudyView
         key={openStudyId}
         studyId={openStudyId}
+        ideaCount={mine}
+        onIdeas={() => {
+          if (mine > 0) {
+            openStudy(null);
+            setSection('ideas');
+          } else void askIdeas({ study_id: openStudyId });
+        }}
         onBack={() => {
           openStudy(null);
           setSection('studies');
@@ -97,7 +138,7 @@ export default function TabIdeas() {
   const tabs: { id: Section; label: string; short: string; icon: typeof Radar; count?: number; fresh?: number }[] = [
     { id: 'frontier', label: 'Frontier', short: 'Frontier', icon: Radar },
     { id: 'studies', label: 'Studies', short: 'Studies', icon: BookOpenCheck, count: studies?.length, fresh },
-    { id: 'stress', label: 'Stress-test my idea', short: 'Stress-test', icon: Swords },
+    { id: 'ideas', label: 'Ideas', short: 'Ideas', icon: Lightbulb, count: (ideas ?? []).reduce((n, b) => n + b.ideas.length, 0) || undefined },
   ];
 
   return (
@@ -137,7 +178,17 @@ export default function TabIdeas() {
 
       <div className="scroll-y min-h-0 flex-1" style={{ paddingBottom: 'var(--sab)' }}>
         <div className="page-x mx-auto w-full max-w-[1760px] py-4">
-          {section === 'frontier' && <FrontierSection studies={studies ?? []} onStartStudy={startStudy} starting={starting} needsKey={needsKey} />}
+          {section === 'frontier' && (
+            <FrontierSection
+              studies={studies ?? []}
+              ideas={ideas ?? []}
+              onStartStudy={startStudy}
+              onAskIdeas={(options) => void askIdeas(options)}
+              onShowIdeas={() => setSection('ideas')}
+              starting={starting}
+              needsKey={needsKey}
+            />
+          )}
 
           {section === 'studies' &&
             (studiesError && !studies ? (
@@ -169,8 +220,25 @@ export default function TabIdeas() {
             ))}
 
           {/* Kept mounted so a report that arrives while another section is open is not missed. */}
-          <div hidden={section !== 'stress'}>
-            <StressSection needsKey={needsKey} />
+          <div hidden={section !== 'ideas'} className="space-y-6">
+            <IdeasSection
+              batches={ideas}
+              error={ideasError}
+              onRetry={() => void loadIdeas()}
+              onChanged={() => void loadIdeas()}
+              onAsk={(options) => void askIdeas(options)}
+              onOpenReport={(id) => setReport({ id, at: Date.now() })}
+              onGoToFrontier={() => setSection('frontier')}
+              focusId={lastIdeasId}
+              visible={section === 'ideas'}
+            />
+            <section aria-label="Stress-test an idea of your own">
+              <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold text-ink">
+                <Swords size={16} className="text-ink-2" aria-hidden="true" />
+                Stress-test an idea of your own
+              </h2>
+              <StressSection needsKey={needsKey} open={report} />
+            </section>
           </div>
         </div>
       </div>

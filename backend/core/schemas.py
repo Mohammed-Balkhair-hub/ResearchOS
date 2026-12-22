@@ -18,7 +18,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 Stance = Literal["supporting", "contrasting", "extending", "mentioning"]
-JobKind = Literal["build", "update", "extract", "audit", "gaps", "recheck", "critique", "study_plan", "study_notes", "study_watch", "explain"]
+JobKind = Literal["build", "update", "extract", "audit", "gaps", "recheck", "critique", "study_plan", "study_notes", "study_watch", "explain", "ideas"]
 
 
 # ───────────────────────────── Paper record ─────────────────────────────
@@ -512,6 +512,79 @@ class LLMPlainFrontier(BaseModel):
 
     about: str = Field(default="", description="One sentence: what this sub-problem is trying to achieve, in everyday words")
     gaps: list[LLMPlainGap] = Field(default_factory=list, description="One entry for each listed open problem")
+
+
+class LLMTerm(BaseModel):
+    term: str = Field(description="A technical term or abbreviation exactly as it appears in the material")
+    meaning: str = Field(description="One plain sentence saying what it means")
+
+
+class LLMFieldBrief(BaseModel):
+    """The field in one minute, for a researcher who is new to it. Written only from the scan."""
+
+    goal: str = Field(description="One or two sentences: what this field is trying to achieve and why it is hard")
+    approaches: list[str] = Field(default_factory=list, description="The 2 to 4 main lines of attack, one sentence each")
+    settled: str = Field(default="", description="One or two sentences: what is largely solved today, and under which conditions")
+    active: str = Field(default="", description="One or two sentences: where the open questions and the fastest-growing work are")
+    terms: list[LLMTerm] = Field(default_factory=list, description="Up to 10 terms from the open problems that a newcomer from a neighbouring field would not know")
+
+
+# ── Ideas on demand: propose for one gap, then search for each proposal ──
+
+IdeaRoute = Literal["transfer", "drop_assumption", "reconcile", "measure", "other"]
+
+
+class LLMIdea(BaseModel):
+    title: str = Field(description="5 to 10 words that name the mechanism, not the goal")
+    pitch: str = Field(description="One sentence: what is done, and what it buys that the closest existing work cannot")
+    gap_n: int = Field(default=1, description="Number of the target gap (G1, G2 ...) this idea attacks")
+    route: IdeaRoute = Field(default="other", description="transfer: borrows a mechanism from another sub-problem or field. drop_assumption: removes something every key paper assumes. reconcile: one design that gets what two branches each get separately. measure: a benchmark, protocol or diagnostic that makes the gap measurable. other: none of these.")
+    borrowed_from: str = Field(default="", description="For transfer: the item ([M3], [S2]) or the field the mechanism comes from; otherwise empty")
+    mechanism: str = Field(description="2 to 4 sentences: exactly what is built or changed, concrete enough to start implementing")
+    why_it_could_work: str = Field(description="The evidence that makes this plausible, naming the items it rests on ([K2], [M1], a quote). If it rests on knowledge outside the material, say so.")
+    why_not_done: str = Field(description="One or two sentences: what has kept the closest existing work from doing this")
+    experiment: str = Field(description="The smallest experiment that tests it: the data, the strongest baseline by name, the metric, and the result that would count as success")
+    risk: str = Field(description="The most likely way it fails")
+    kill: str = Field(description="The outcome that would show the idea is wrong")
+    queries: list[str] = Field(default_factory=list, description="2 keyword queries of 3-6 words that the title or abstract of a paper ALREADY DOING this would match: the first in this field's vocabulary, the second in another community's")
+
+    @field_validator("route", mode="before")
+    @classmethod
+    def _known_route(cls, v: object) -> str:
+        v = str(v or "").strip().lower().replace(" ", "_").replace("-", "_")
+        return v if v in ("transfer", "drop_assumption", "reconcile", "measure") else "transfer" if "transfer" in v or "borrow" in v else "other"
+
+    @field_validator("gap_n", mode="before")
+    @classmethod
+    def _gap_number(cls, v: object) -> int:
+        digits = re.sub(r"\D", "", str(v or ""))
+        return int(digits) if digits else 1
+
+
+class LLMIdeas(BaseModel):
+    ideas: list[LLMIdea] = Field(default_factory=list, description="Fewer strong ideas rather than many weak ones")
+
+
+class LLMIdeaFinding(BaseModel):
+    n: int = Field(description="Search result number")
+    relation: Literal["same", "partial", "adjacent"] = "adjacent"
+    note: str = Field(default="", description="One line: exactly what this paper does with respect to the idea")
+
+
+class LLMIdeaCheck(BaseModel):
+    """Has a proposed idea already been done, given the results of a search for work that does it?"""
+
+    verdict: Literal["novel", "partly_done", "done"]
+    solver_n: int = Field(default=0, description="Number of the result that already does it, 0 if none")
+    findings: list[LLMIdeaFinding] = Field(default_factory=list, description="Only the results that do the idea or part of it")
+    difference: str = Field(default="", description="If partly_done: one sentence on what the idea still adds over the closest result")
+    note: str = Field(default="", description="One sentence explaining the verdict")
+
+    @field_validator("verdict", mode="before")
+    @classmethod
+    def _known_verdict(cls, v: object) -> str:
+        v = str(v or "").strip().lower().replace(" ", "_").replace("-", "_")
+        return "done" if v in ("done", "already_done", "same") else "partly_done" if v.startswith("part") else "novel"
 
 
 # ── Studies: reading plan ──

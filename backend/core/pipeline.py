@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from . import discovery, frontier, frontier_view, graph_auditor, pdf_extractor, study, synthesis_agents, watch
+from . import discovery, frontier, frontier_view, graph_auditor, ideas, pdf_extractor, study, synthesis_agents, watch
 from .db import now_iso
 from .llm_client import LLMError
 from .runtime import RunContext
@@ -343,7 +343,8 @@ async def run_explain(ctx: RunContext, options: dict) -> None:
     if stats["missing"] and not stats["written"]:
         raise PipelineError("The model did not return the summaries. Nothing was changed; try again.")
     ctx.log(
-        f"Plain summaries written for {stats['written']} gap{'s' if stats['written'] != 1 else ''}."
+        f"Plain summaries written for {stats['written']} gap{'s' if stats['written'] != 1 else ''}"
+        + (" and the field brief." if stats["brief"] else ".")
         + (f" {stats['missing']} could not be written and keep their precise wording." if stats["missing"] else ""),
         "warn" if stats["missing"] else "success",
     )
@@ -388,13 +389,44 @@ async def run_study_watch(ctx: RunContext, options: dict) -> None:
     )
 
 
+async def run_ideas(ctx: RunContext, options: dict) -> None:
+    """Ideas on demand for one gap, a sub-problem's strongest gaps, or a study. Each is searched for before it is kept."""
+    if not ctx.llm.ready():
+        raise PipelineError("Proposing ideas needs an LLM API key. Add one in Settings.")
+    try:
+        stats = await ideas.run(ctx, options)
+    except ValueError as exc:
+        raise PipelineError(str(exc)) from exc
+    trouble = watch.trouble_text(sorted(ctx.notes.get("search_trouble") or []))
+    ctx.log(
+        f"{stats['candidates']} ideas proposed and searched for: {stats['kept']} kept"
+        + (f", {stats['dropped']} dropped because a paper already does them" if stats["dropped"] else "") + "."
+        + (f" The search behind {stats['weak']} of them read too little to say much." if stats["weak"] else "")
+        + (f" {trouble[0].upper()}{trouble[1:]}." if trouble else ""),
+        "warn" if stats["weak"] or not stats["kept"] else "success",
+    )
+
+
 async def run_critique(ctx: RunContext, options: dict) -> None:
-    idea = (options.get("idea") or "").strip()
-    if len(idea) < 20:
-        raise PipelineError("Describe the idea in at least a sentence or two.")
+    """Stress-test an idea: one the reader typed, or one proposed for a gap (options batch_id + idea_id)."""
     if not ctx.llm.ready():
         raise PipelineError("The stress-test needs an LLM API key. Add one in Settings.")
-    critique = await synthesis_agents.critique_idea(ctx, idea)
+    stored = ideas.find_idea(ctx.db, ctx.wid, options.get("batch_id") or "", options.get("idea_id") or "") if options.get("idea_id") else None
+    if options.get("idea_id") and not stored:
+        raise PipelineError("That idea is no longer stored.")
+    idea = ideas.idea_as_text(stored[1]) if stored else (options.get("idea") or "").strip()
+    if len(idea) < 20:
+        raise PipelineError("Describe the idea in at least a sentence or two.")
+    # The reviewer is told what the scan already established next to the idea, and reads the papers behind it.
+    context, known = ideas.frontier_context(ctx.db, ctx.wid, idea)
+    critique = await synthesis_agents.critique_idea(ctx, idea, context=context, known=known, title=stored[1]["title"] if stored else "")
+    if stored:
+        batch = ctx.db.idea_batch(ctx.wid, stored[0]["id"])
+        for item in (batch or {}).get("ideas") or []:
+            if item["id"] == stored[1]["id"]:
+                item["critique"] = {"id": critique["id"], "verdict": critique["verdict"], "summary": critique["summary"]}
+                ctx.db.save_idea_batch(ctx.wid, batch)
+                ctx.emit({"type": "ideas_updated"})
     ctx.log(f"Stress-test complete: verdict “{critique['verdict'].replace('_', ' ')}”.", "success")
 
 
@@ -406,6 +438,7 @@ HANDLERS = {
     "gaps": run_gaps,
     "recheck": run_recheck,
     "explain": run_explain,
+    "ideas": run_ideas,
     "critique": run_critique,
     "study_plan": run_study_plan,
     "study_notes": run_study_notes,

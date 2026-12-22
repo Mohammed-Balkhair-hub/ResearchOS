@@ -19,8 +19,9 @@ This module therefore goes deeper, one sub-problem at a time:
   7. Select       the frontier: sub-problems that are young, still accelerating and have open
                   aspects that survived. Their key papers are merged into the map.
 
-Last, each surviving point gets a short title and a plain explanation for the reader
-(frontier_view.py). That step only restates finished points; nothing above depends on it.
+Last, each surviving point gets a short title and a plain explanation for the reader, and the
+scan as a whole a one-minute brief of the field (frontier_view.py). Both only restate what was
+found; nothing above depends on them.
 
 The scan stops there on purpose. It does not write research ideas: its output is the set of open
 aspects, each of which the reader can turn into a study (see study.py) and master before deciding
@@ -964,6 +965,7 @@ async def run(ctx: RunContext) -> dict:
     ctx.progress("Writing each gap in plain words", 0.86)
     await frontier_view.explain_all(ctx, subs)
     db.replace_subproblems(wid, subs)
+    db.save_frontier_brief(wid, await frontier_view.field_brief(ctx, subs))  # None when it could not be written: an old one must not stay
     ctx.emit({"type": "gaps_updated"})
     for s in subs:
         size = f"{s['total_papers']:,} papers" if s["total_papers"] is not None else f"size not measurable, {s['pool_size']} papers found"

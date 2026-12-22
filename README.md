@@ -30,7 +30,8 @@ A local-first research operating system: it maps the literature of a research di
 | **Frontier scan** | Splits the field into sub-problems, measures how settled each one is from its own literature, and lists what is solved and what is still open in each. Each gap reads as a title, a plain explanation and a level of openness, with its evidence one click away; the whole scan exports as one brief. |
 | **Study a gap** | Pick an open aspect and get a study workspace: an adaptive reading plan, an editable matrix of those papers, a tutor that explains each paper from its full text, and notes kept together. |
 | **Hand-off** | One button collects the gap, the sub-field's state, the reading list, per-paper facts and your notes into a Markdown brief for any other assistant. |
-| **Stress-test an idea** | A hostile reviewer hunts for prior work, then lists fatal flaws, weaknesses with fixes, hard questions and the cheapest experiment that could kill the idea. |
+| **Ideas on demand** | Ask for ideas on a gap, a sub-problem or a study. They are built from the gap's evidence and each one is searched for in the literature before it is shown; the ones a paper already does are dropped, with that paper. |
+| **Stress-test an idea** | A hostile reviewer hunts for prior work, then lists fatal flaws, weaknesses with fixes, hard questions and the cheapest experiment that could kill the idea. It is told what the scan found next to the idea. |
 | **One-click updates** | *Check for New Papers* merges what was published since the last run. Nothing already processed is searched, read or paid for again. |
 
 Everything is stored on your machine. The only network calls go to the scholarly indexes (OpenAlex, arXiv, Semantic Scholar), to open-access PDF hosts, and to the AI provider you choose. There is no account and no telemetry.
@@ -111,7 +112,7 @@ A broad map only shows what its seed search surfaced, and an abstract mostly say
 6. **Verify** every open point with a search for work that already does it, in the sub-field's vocabulary and in a neighbouring field's. Already done: ruled out and kept on record with the paper that did it. Partly done: narrowed to what is left. Only the rest are shown as gaps, each with what the check read. The check is shown the papers behind the scan's own "already solved" list first, so an open point has to survive them, and it also reads the sub-problem's own papers and the map, and a check that read fewer than eight papers or got no search results is marked as weak.
 7. **Mark the frontier**: young, accelerating sub-problems whose open aspects survived. Saturated ones are never marked while anything else qualifies. The frontier's key papers are merged into the map.
 
-The scan stops there on purpose. It does not write research ideas: models at this price point produce plausible-sounding ones that do not survive contact with the literature. Its output is the list of open aspects, and each one can become a study.
+The scan stops there on purpose. It does not write research ideas by itself: an idea produced from a broad overview sounds plausible and rarely survives contact with the literature. Its output is the list of open aspects. Each one can become a study, and you can ask for ideas on any of them (see *Ideas on demand* below).
 
 ### Reading the scan
 
@@ -120,7 +121,8 @@ A gap has to rest on its evidence, and the evidence is too much to take in at a 
 - **Three things per gap.** A short title, one or two plain sentences written for someone new to the field, and how open the gap still is. **Details** opens what was always there: the precise statement, who states it and in which words, the nearest solved work and what separates the two, what the check read and the closest papers.
 - **Four levels**, read off the check the scan already stores, so they need no further judgement: *wide open* (the check read enough papers and none does even part of it), *open, others are close* (papers do part of it; read those first), *partly solved* (the check narrowed the gap to what is left) and *not verified* (the check read too few papers to say).
 - **Plain words are written last.** One model call per sub-problem restates the finished gaps and is told to add nothing to them. The scan never reads the result back, a gap the model skips is shown in its precise wording, and a summary is dropped when a re-check rewords its gap. *Write plain summaries* adds them to a stored scan without running any part of it again.
-- **Export.** *Export* on the Frontier screen assembles every sub-problem, what is solved in it, each gap with its level and evidence, and what the check ruled out into one Markdown brief for another assistant, compact or full. It says how the gaps were found and that "open" means "not found in that search".
+- **The field in one minute.** At the top of the screen: what the field is after, its main lines of attack, what is largely settled and where the activity is, written from the scan in one model call. It comes with plain definitions of the terms the gaps use; a term the model defines that does not occur in the scan is left out, and defined terms are marked where the gaps use them.
+- **Export.** *Export* on the Frontier screen assembles the field brief, every sub-problem, what is solved in it, each gap with its level and evidence, and what the check ruled out into one Markdown brief for another assistant, compact or full. It says how the gaps were found and that "open" means "not found in that search".
 
 ### Studying a gap
 
@@ -143,6 +145,18 @@ A scan answers "what is open in this field?". Once you have picked a gap, the qu
 - **Nothing changes the gap but you.** A finding is a proposal ("possibly addressed, review"). The status changes only when you confirm it, the paper is kept as the reason, and you can put the gap back to open. The context brief and the notebook export carry the status.
 
 A check is as good as the search behind it: it matches words, so a paper that solves the gap in another community's vocabulary can be missed, and it reads abstracts, not full texts. Treat "nothing new" as "nothing found".
+
+### Ideas on demand
+
+Nothing proposes ideas by default. You ask for them on a gap, on a sub-problem (its strongest gaps) or inside a study, and they are built from what the scan already established ([`ideas.py`](backend/core/ideas.py)):
+
+1. **Pack.** The gap and the words of the papers that state it, the nearest solved work and what separates the two, the closest papers and where they stop, what the check ruled out, how the niche's key papers work, and mechanisms from the rest of the map that could be borrowed. Inside a study, your own notes are added. Every item is numbered so that an idea can say what it rests on.
+2. **Propose.** One reasoning-tier call writes up to six candidates along different routes: borrow a mechanism from another sub-problem or field, drop an assumption every key paper shares, reconcile a trade-off, or make the gap measurable. Each carries its mechanism, the evidence behind it, why it has not been done, the smallest experiment, the main risk and the result that would kill it.
+3. **Search.** Each candidate is then looked for the way a gap is checked: OpenAlex, arXiv, the map and the papers the gap's own check found closest. Already done: dropped, and listed with the paper that does it. Partly done: kept, with the closest work and what the idea still adds. A search that read fewer than six papers is marked as weak. At most four ideas are kept.
+
+**Stress-test** on an idea runs the adversarial review on it. The reviewer, for a proposed idea or one you type yourself, is told what the scan established next to it (the gaps it is closest to, what is solved there, what the check ruled out) and reads the papers behind those verdicts as prior work, so an idea that repeats a ruled-out gap is not left to the luck of one search.
+
+An idea that survives is a starting point that has been looked for, not a paper: the search matches words and reads abstracts, and whether the mechanism works is what the first experiment is for.
 
 ### The incremental update
 
@@ -211,7 +225,7 @@ Both bundle the Python backend and the built frontend with PyInstaller; [`packag
 .venv/bin/python -m pytest backend/tests -q
 ```
 
-The suite is offline: no network, no API keys. It covers identifier cleaning and deduplication, query interpretation, PageRank, citation-sentence extraction, chunking and full-text search, settings masking, structured-output retry with caching and billing, the budget guard, a full build → update → update cycle that proves repeat runs make no paid calls, the frontier scan, the levels, plain summaries and export of its gaps, a study from reading plan to context brief, the gap watch and the decisions on its findings, device pairing, and the HTTP access guard. `test_providers.py` points the real Gemini, OpenAI and Anthropic SDKs at a local mock of each vendor's API.
+The suite is offline: no network, no API keys. It covers identifier cleaning and deduplication, query interpretation, PageRank, citation-sentence extraction, chunking and full-text search, settings masking, structured-output retry with caching and billing, the budget guard, a full build → update → update cycle that proves repeat runs make no paid calls, the frontier scan, the levels, plain summaries, field brief and export of its gaps, ideas on demand with their search and the context the stress test is given, a study from reading plan to context brief, the gap watch and the decisions on its findings, device pairing, and the HTTP access guard. `test_providers.py` points the real Gemini, OpenAI and Anthropic SDKs at a local mock of each vendor's API.
 
 ## Repository layout
 
@@ -229,12 +243,13 @@ backend/
     pdf_extractor.py      PDF download, Markdown, chunking, matrix extraction
     pdf_worker.py         parses one PDF in a child process, so a slow PDF cannot block the app
     frontier.py           sub-problems, maturity, open aspects grounded in full text and checked by search
-    frontier_view.py      what a reader sees of a scan: each gap's level, title and plain words, and the export brief
+    frontier_view.py      what a reader sees of a scan: each gap's level, title and plain words, the field brief, the export
+    ideas.py              ideas on demand for a gap: the evidence pack, the proposals, the search for each one
     study.py              reading plans, note drafts, context brief and notebook export
     watch.py              per-study check for new work on its gap, the findings list, the gap's status
     synthesis_agents.py   grounded chat and tutor, adversarial critique, live prior-work search
     pairing.py            one-time codes and per-device tokens for iPad access
-    pipeline.py           build / update / extract / audit / gaps / recheck / explain / critique / study jobs, Delta Impact report
+    pipeline.py           build / update / extract / audit / gaps / recheck / explain / ideas / critique / study jobs, Delta Impact report
   tests/
 frontend/
   src/api/client.ts       typed REST + WebSocket + SSE client (the frontend/backend contract)

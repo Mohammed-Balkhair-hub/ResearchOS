@@ -374,7 +374,11 @@ _CRITIC_SYSTEM = (
 )
 
 
-async def critique_idea(ctx: RunContext, idea: str) -> dict:
+async def critique_idea(ctx: RunContext, idea: str, *, context: str = "", known: list[tuple[str, PaperRecord]] | None = None,
+                        title: str = "") -> dict:
+    """Adversarial review of an idea. `context` is what the frontier scan established next to it (open gaps,
+    what is solved, what a check ruled out) and `known` the papers behind those verdicts: the reviewer reads
+    both, so an idea that re-does something the scan already found done is not left to the luck of one search."""
     db, wid = ctx.db, ctx.wid
     ws = db.get_workspace(wid) or {}
     idea = idea.strip()
@@ -420,7 +424,8 @@ async def critique_idea(ctx: RunContext, idea: str) -> dict:
     workspace = db.workspace_papers(wid)
     for p in sorted(workspace, key=lambda p: _overlap(idea_tokens, f"{p['title']} {p['abstract']}"), reverse=True)[:8]:
         found.setdefault(p["id"], Database.to_record(p))
-    listed = _rank_by_similarity(idea, list(found.items()), 18)
+    scan_papers = [item for item in known or [] if item[0] not in found][:6]
+    listed = scan_papers + _rank_by_similarity(idea, list(found.items()), 18 - len(scan_papers))
     ctx.log(f"{len(found)} candidate prior works found; the {len(listed)} closest go to the reviewer.")
 
     parsed = [p["id"] for p in workspace if p["pdf_status"] == "parsed"]
@@ -436,6 +441,9 @@ async def critique_idea(ctx: RunContext, idea: str) -> dict:
         f"<idea>\n{idea[:6000]}\n</idea>\n\n"
         f"Closest prior work found by a live search (numbered):\n{_listing(listed, 650)}\n\n"
         + (f"Relevant passages from papers in the map:\n{passage_text}\n\n" if passage_text else "")
+        + ("What the author's own frontier scan established in this area. Each line was checked against the literature. An idea "
+           "that does what a RULED OUT or SOLVED line says is 'already_done'; one that targets an OPEN line is aimed at a real gap, "
+           f"which says nothing yet about whether it would work:\n{context}\n\n" if context else "")
         + "Write the review.\n"
         "- verdict: 'already_done' only if a numbered result does essentially this; 'fatally_flawed' only for a flaw "
         "no redesign fixes; otherwise 'needs_work' or 'promising'.\n"
@@ -451,7 +459,7 @@ async def critique_idea(ctx: RunContext, idea: str) -> dict:
         system=_CRITIC_SYSTEM, purpose="idea_critique", ctx=ctx.billing, max_tokens=9000,
     )
     critique = {
-        "id": new_id("c"), "idea": idea, "verdict": review.verdict, "summary": review.summary.strip(),
+        "id": new_id("c"), "idea": idea, "title": title, "used_scan": bool(context), "verdict": review.verdict, "summary": review.summary.strip(),
         "novelty": review.novelty, "feasibility": review.feasibility, "impact": review.impact,
         "closest_prior_work": _prior_work(ctx, listed, review.closest_prior_work)[:8],
         "fatal_flaws": [x.strip() for x in review.fatal_flaws if x.strip()],

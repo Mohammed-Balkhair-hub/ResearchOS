@@ -95,6 +95,8 @@ CREATE TABLE IF NOT EXISTS study_papers (
 );
 CREATE TABLE IF NOT EXISTS subproblems (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, position INTEGER DEFAULT 0, created_at TEXT);
 CREATE TABLE IF NOT EXISTS critiques (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS ideas (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS frontier_briefs (workspace_id TEXT PRIMARY KEY, data TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS chat_messages (
     id TEXT PRIMARY KEY, workspace_id TEXT, role TEXT, content TEXT, sources TEXT DEFAULT '[]', scope TEXT, created_at TEXT,
     study_id TEXT
@@ -238,7 +240,7 @@ class Database:
     def delete_workspace(self, wid: str) -> None:
         with self.tx():
             self.execute("DELETE FROM study_papers WHERE study_id IN (SELECT id FROM studies WHERE workspace_id=?)", (wid,))
-            for table in ("workspace_papers", "workspace_seen", "subproblems", "studies", "edges", "clusters", "matrix_rows", "runs", "critiques", "chat_messages", "events"):
+            for table in ("workspace_papers", "workspace_seen", "subproblems", "studies", "edges", "clusters", "matrix_rows", "runs", "critiques", "ideas", "frontier_briefs", "chat_messages", "events"):
                 self.execute(f"DELETE FROM {table} WHERE workspace_id=?", (wid,))
             # Keep llm_calls for the global cost history, but detach them from the workspace list.
             self.execute("DELETE FROM workspaces WHERE id=?", (wid,))
@@ -771,6 +773,34 @@ class Database:
 
     def delete_critique(self, wid: str, cid: str) -> None:
         self.execute("DELETE FROM critiques WHERE workspace_id=? AND id=?", (wid, cid))
+
+    # Ideas are stored as they were proposed: one batch per request, with the gap it was made for.
+    def save_idea_batch(self, wid: str, batch: dict) -> None:
+        self.execute(
+            "INSERT OR REPLACE INTO ideas (id, workspace_id, data, created_at) VALUES (?,?,?,?)",
+            (batch["id"], wid, json.dumps(batch), batch.get("created_at") or now_iso()),
+        )
+
+    def idea_batches(self, wid: str) -> list[dict]:
+        rows = self.query("SELECT data FROM ideas WHERE workspace_id=? ORDER BY created_at DESC, rowid DESC", (wid,))
+        return [json.loads(r["data"]) for r in rows]
+
+    def idea_batch(self, wid: str, bid: str) -> dict | None:
+        row = self.one("SELECT data FROM ideas WHERE workspace_id=? AND id=?", (wid, bid))
+        return json.loads(row[0]) if row else None
+
+    def delete_idea_batch(self, wid: str, bid: str) -> None:
+        self.execute("DELETE FROM ideas WHERE workspace_id=? AND id=?", (wid, bid))
+
+    def save_frontier_brief(self, wid: str, brief: dict | None) -> None:
+        if brief is None:
+            self.execute("DELETE FROM frontier_briefs WHERE workspace_id=?", (wid,))
+        else:
+            self.execute("INSERT OR REPLACE INTO frontier_briefs (workspace_id, data, updated_at) VALUES (?,?,?)", (wid, json.dumps(brief), now_iso()))
+
+    def frontier_brief(self, wid: str) -> dict | None:
+        row = self.one("SELECT data FROM frontier_briefs WHERE workspace_id=?", (wid,))
+        return json.loads(row[0]) if row else None
 
     def add_chat_message(self, wid: str, role: str, content: str, sources: list[dict], scope: dict | None,
                          study_id: str | None = None) -> dict:

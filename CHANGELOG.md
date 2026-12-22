@@ -8,6 +8,21 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ### Added
 
+- **Ideas on demand.** *Ideas* on a gap, *Propose ideas* on a sub-problem or inside a study.
+  Nothing is proposed by default. Ideas are built from the gap's evidence: who states it, the
+  nearest solved work, the closest papers and where they stop, what the check ruled out, how the
+  key papers work, mechanisms from the rest of the map, and inside a study your notes. Each idea
+  gives its mechanism, the evidence behind it, the smallest experiment and what would kill it.
+- **Every idea is searched for before it is shown.** Already done: dropped and listed with the
+  paper. Partly done: kept with the closest work and what the idea still adds. A search that
+  read little is marked as weak. Ideas live in the new **Ideas** section, next to the stress test.
+- **The stress test knows the scan.** The reviewer is told which gaps an idea is closest to,
+  what is solved there and what the check ruled out, and reads the papers behind those verdicts
+  as prior work. A proposed idea is stress-tested in one click and keeps its verdict.
+- **The field in one minute.** At the top of the Frontier screen: what the field is after, its
+  main approaches, what is settled and where the activity is, with plain definitions of the
+  terms the gaps use. Written at the end of a scan, or by *Write the field brief* for a scan you
+  already have. The export carries it.
 - **Gaps you can scan.** Each gap on the Frontier screen now shows three things: a short title,
   one or two plain sentences for a reader new to the field, and how open it still is. The
   evidence (who states it and in which words, the nearest solved work, what the check read, the

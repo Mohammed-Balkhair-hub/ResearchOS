@@ -7,6 +7,8 @@ gap has to rest on, and it is too much to take in at a glance. This module adds 
   * a level   how open the gap still is, read off the check the scan already stored;
   * a title and a plain explanation   written last, from the finished gap, for a reader who is new
                   to the field. They are never fed back into the scan;
+  * the field in one minute   what the field is after, its main approaches, what is settled and
+                  where the activity is, with the terms a newcomer will meet;
   * a brief   the whole frontier as one Markdown document to hand to another assistant.
 """
 
@@ -15,10 +17,11 @@ from __future__ import annotations
 import asyncio
 from datetime import date
 
-from .db import Database
+from .db import Database, now_iso
 from .llm_client import BudgetExceeded, LLMError
 from .runtime import RunContext
-from .schemas import LLMPlainFrontier
+from .schemas import LLMFieldBrief, LLMPlainFrontier
+from .synthesis_agents import _map_overview
 
 # How open a gap still is, strongest claim first.
 LEVELS = ("wide_open", "close_work", "partly_solved", "unverified")
@@ -150,8 +153,74 @@ async def explain_stored(ctx: RunContext) -> dict:
     written = await explain_all(ctx, subs)
     for s in todo:
         db.save_subproblem(wid, s)
+    wrote_brief = False
+    if not db.frontier_brief(wid):
+        ctx.progress("Writing the field in one minute", 0.7)
+        brief_now = await field_brief(ctx, subs)
+        if brief_now:
+            db.save_frontier_brief(wid, brief_now)
+            wrote_brief = True
     ctx.emit({"type": "gaps_updated"})
-    return {"subproblems": len(todo), "written": written, "missing": sum(1 for s in subs for pt in s["open"] if not pt.get("title"))}
+    return {"subproblems": len(todo), "written": written, "missing": sum(1 for s in subs for pt in s["open"] if not pt.get("title")), "brief": wrote_brief}
+
+
+# ───────────────────────────── The field in one minute ─────────────────────────────
+
+MAX_TERMS = 10
+
+
+async def field_brief(ctx: RunContext, subs: list[dict]) -> dict | None:
+    """What the field is after, how it is attacked, what is settled and where the activity is, plus the
+    terms a newcomer will meet in the gaps. Written from the scan alone. None when it cannot be written."""
+    if not subs:
+        return None
+    db, wid = ctx.db, ctx.wid
+    ws = db.get_workspace(wid) or {}
+    blocks = []
+    for i, s in enumerate(subs, start=1):
+        size = f"about {s['total_papers']:,} papers" if s.get("total_papers") is not None else "size not measured"
+        growth = f", output ×{s['growth']} in two years" if s.get("growth") else ""
+        blocks.append("\n".join([
+            f"[{i}] {s['name']} ({s.get('stage', 'unknown')}, {size}{growth}{', on the frontier' if s.get('is_frontier') else ''})",
+            f"    {s.get('definition', '')}", f"    {s.get('summary', '')}",
+            *(f"    solved: {pt['point']}" for pt in (s.get("solved") or [])[:4]),
+            *(f"    open: {pt['point']}" for pt in (s.get("open") or [])[:5]),
+        ]))
+    material = (f"Field: {ws.get('query', '')}\n\nThemes of its literature map:\n{_map_overview(db, wid, db.workspace_papers(wid)) or '(not clustered)'}\n\n"
+                "Its sub-problems, measured from their own literature:\n\n" + "\n\n".join(blocks))
+    try:
+        result = await ctx.llm.structured(
+            "workhorse", LLMFieldBrief,
+            f"{material}\n\n"
+            "A capable researcher who is NEW to this field will read this before anything else. Write the field in one minute:\n"
+            "- goal: what the field is trying to achieve and why that is hard.\n"
+            "- approaches: its 2 to 4 main lines of attack, one sentence each.\n"
+            "- settled: what is largely solved today, and under which conditions.\n"
+            "- active: where the open questions and the fastest-growing work are; name the sub-problems.\n"
+            f"- terms: up to {MAX_TERMS} technical terms or abbreviations that appear in the open problems above and that a newcomer "
+            "from a neighbouring field would not know, each with one plain sentence on what it means. Copy each term exactly as written above.\n\n"
+            "Say only what the material above supports, in everyday words. No hype and no advice.",
+            system="You brief a capable newcomer on a research field. You are exact: a simpler sentence must still be a true one.",
+            purpose="frontier_brief", ctx=ctx.billing, max_tokens=2500,
+        )
+    except BudgetExceeded:
+        ctx.log("The run budget was reached before the field brief could be written.", "warn")
+        return None
+    except LLMError as exc:
+        ctx.log(f"Could not write the field brief: {exc}", "warn")
+        return None
+    if not result.goal.strip():
+        return None
+    # A glossary entry for a word that is not in the scan would explain something the reader never meets.
+    text = material.lower()
+    terms, seen = [], set()
+    for t in result.terms:
+        term = t.term.strip()
+        if 2 <= len(term) <= 60 and t.meaning.strip() and term.lower() in text and term.lower() not in seen:
+            seen.add(term.lower())
+            terms.append({"term": term, "meaning": t.meaning.strip()})
+    return {"goal": result.goal.strip(), "approaches": [a.strip() for a in result.approaches if a.strip()][:4],
+            "settled": result.settled.strip(), "active": result.active.strip(), "terms": terms[:MAX_TERMS], "written_at": now_iso()}
 
 
 # ───────────────────────────── The frontier as a brief ─────────────────────────────
@@ -240,6 +309,17 @@ def brief(db: Database, wid: str, detail: str = "full") -> dict | None:
         "- **Levels.** " + " ".join(f"*{LEVEL_LABEL[k]}*: {LEVEL_MEANING[k]}." for k in LEVELS),
         "- **Limits.** “Open” means “not found in that search”, not proof that nobody has done it. The plain-words lines were written "
         "by a model from the precise statement; where they differ, the precise statement holds.", "",
+    ]
+    field = db.frontier_brief(wid)
+    if field:
+        out += ["## The field in one minute", "", field["goal"], ""]
+        if field.get("approaches"):
+            out += ["**Main approaches**", "", *(f"- {a}" for a in field["approaches"]), ""]
+        out += [line for label, key in (("Largely settled", "settled"), ("Where the activity is", "active")) if field.get(key)
+                for line in (f"**{label}:** {field[key]}", "")]
+        if field.get("terms"):
+            out += ["**Terms**", "", *(f"- **{t['term']}**: {t['meaning']}" for t in field["terms"]), ""]
+    out += [
         "## Overview", "",
         "| # | Sub-problem | Stage | Papers | Growth in two years | Frontier | Open gaps |", "|---|---|---|---|---|---|---|",
     ]

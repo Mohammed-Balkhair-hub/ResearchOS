@@ -19,8 +19,8 @@ export type Stance = 'supporting' | 'contrasting' | 'extending' | 'mentioning';
 export type PaperRole = 'seed' | 'neighbor' | 'manual';
 export type PdfStatus = 'none' | 'parsed' | 'failed' | 'unavailable';
 /** 'gaps' is the frontier scan (sub-problems and their open aspects); 'recheck' runs only its checks again;
- *  'explain' only writes the gaps' titles and plain summaries. */
-export type JobKind = 'build' | 'update' | 'extract' | 'audit' | 'gaps' | 'recheck' | 'explain' | 'critique' | 'study_plan' | 'study_notes' | 'study_watch';
+ *  'explain' only writes the gaps' titles, plain summaries and the field brief; 'ideas' proposes ideas for a gap and searches for each. */
+export type JobKind = 'build' | 'update' | 'extract' | 'audit' | 'gaps' | 'recheck' | 'explain' | 'ideas' | 'critique' | 'study_plan' | 'study_notes' | 'study_watch';
 export type JobStatus = 'running' | 'done' | 'error' | 'cancelled';
 
 export interface TierModels {
@@ -451,9 +451,80 @@ export interface Subproblem {
   key_papers: PriorWork[];
 }
 
+/** The field in one minute, written from the scan for a reader who is new to it. */
+export interface FieldBrief {
+  goal: string;
+  approaches: string[];
+  settled: string;
+  active: string;
+  /** Terms that appear in the gaps, each with a plain meaning. */
+  terms: { term: string; meaning: string }[];
+  written_at: string;
+}
+
 export interface FrontierData {
   subproblems: Subproblem[];
   updated_at: string | null;
+  /** Null until the scan's last step (or the 'explain' job) has written it. */
+  brief: FieldBrief | null;
+}
+
+// ───────────────────────────── Ideas on demand ─────────────────────────────
+
+/** How an idea attacks its gap. */
+export type IdeaRoute = 'transfer' | 'drop_assumption' | 'reconcile' | 'measure' | 'other';
+
+/** The result of searching for work that already does a proposed idea. */
+export interface IdeaCheck {
+  /** novel: nothing found does it · partly_done: papers do part of it · unchecked: the search could not be judged. */
+  verdict: 'novel' | 'partly_done' | 'unchecked';
+  screened: number;
+  note: string;
+  /** partly_done: what the idea still adds over the closest paper. */
+  difference: string;
+  closest: PriorWork[];
+  /** The search read too few papers to say much. */
+  thin: boolean;
+  queries: string[];
+}
+
+export interface Idea {
+  id: string;
+  title: string;
+  pitch: string;
+  route: IdeaRoute;
+  borrowed_from: string;
+  /** The gap it attacks, in the scan's precise wording, and that gap's short title. */
+  gap: string;
+  gap_title: string;
+  mechanism: string;
+  why_it_could_work: string;
+  why_not_done: string;
+  experiment: string;
+  risk: string;
+  kill: string;
+  check: IdeaCheck;
+  /** Set once the idea has been stress-tested. */
+  critique: { id: string; verdict: IdeaCritique['verdict']; summary: string } | null;
+}
+
+/** One request for ideas: what it was made for, what survived the search and what did not. */
+export interface IdeaBatch {
+  id: string;
+  origin: {
+    kind: 'gap' | 'subproblem' | 'study';
+    subproblem_id: string | null;
+    subproblem_name: string;
+    study_id: string | null;
+    study_title: string;
+    gaps: { point: string; title: string }[];
+  };
+  ideas: Idea[];
+  /** Candidates a paper already does, kept with that paper. */
+  dropped: { title: string; pitch: string; done_by: PriorWork | null; note: string }[];
+  candidates: number;
+  search_trouble?: string[];
+  created_at: string;
 }
 
 /** The whole scan as one Markdown brief for another assistant. */
@@ -645,6 +716,10 @@ export interface CritiqueWeakness {
 export interface IdeaCritique {
   id: string;
   idea: string;
+  /** Set when the idea was one proposed for a gap. */
+  title?: string;
+  /** The reviewer was told what the frontier scan established next to the idea. */
+  used_scan?: boolean;
   verdict: 'promising' | 'needs_work' | 'already_done' | 'fatally_flawed';
   summary: string;
   /** 1..10 */
@@ -714,6 +789,10 @@ export type ServerEvent =
   /** A study's plan, papers or notes changed. */
   | { type: 'study_updated'; id: string }
   | { type: 'critique_done'; id: string }
+  /** A request for ideas finished; `id` is the new batch. */
+  | { type: 'ideas_done'; id: string }
+  /** A stored idea changed (it was stress-tested). */
+  | { type: 'ideas_updated' }
   | { type: 'cost'; total_usd: number };
 
 export interface Health {
@@ -733,8 +812,15 @@ export interface JobOptions {
   skip_extract?: boolean;
   /** build/update: skip the stance audit. */
   skip_audit?: boolean;
-  /** study_plan / study_notes: the study to work on. study_watch: the study to check; omit to check every study that is due. */
+  /** study_plan / study_notes: the study to work on. study_watch: the study to check; omit to check every study that is due.
+   *  ideas: propose for this study's gap, using its notes. */
   study_id?: string;
+  /** ideas: the sub-problem, and optionally one of its gaps in the scan's wording (omit for its strongest gaps). */
+  subproblem_id?: string;
+  gap?: string;
+  /** critique: stress-test a stored idea instead of typed text. */
+  batch_id?: string;
+  idea_id?: string;
 }
 
 // ───────────────────────────── Connection ─────────────────────────────
@@ -914,6 +1000,10 @@ export const api = {
   // Frontier
   /** Sub-problems of the field with maturity estimates and open aspects, from the last frontier scan. */
   getFrontier: (id: string) => get<FrontierData>(`/workspaces/${id}/frontier`),
+  listIdeas: (id: string) => get<IdeaBatch[]>(`/workspaces/${id}/ideas`),
+  /** Removes one idea, or the whole batch when no idea is named. */
+  deleteIdeas: (id: string, batchId: string, ideaId?: string) =>
+    del<void>(`/workspaces/${id}/ideas/${batchId}${ideaId ? `?idea=${encodeURIComponent(ideaId)}` : ''}`),
   /** 'compact' keeps the gaps, their levels and who states them; 'full' adds the papers' own words, the closest work and key papers. */
   getFrontierBrief: (id: string, detail: 'compact' | 'full' = 'full') => get<FrontierBrief>(`/workspaces/${id}/frontier/brief?detail=${detail}`),
 

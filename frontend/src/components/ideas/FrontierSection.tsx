@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   BookOpenCheck,
   Check,
@@ -8,6 +8,7 @@ import {
   ClipboardCopy,
   Download,
   Layers,
+  Lightbulb,
   PackageOpen,
   PenLine,
   Radar,
@@ -20,8 +21,11 @@ import {
 } from 'lucide-react';
 import {
   api,
+  type FieldBrief,
   type FrontierBrief,
   type FrontierData,
+  type IdeaBatch,
+  type JobOptions,
   type GapLevel,
   type OpenBasis,
   type PriorWork,
@@ -48,12 +52,20 @@ export type StartStudy = (body: { subproblem_id?: string; focus?: string; title?
  */
 export default function FrontierSection({
   studies,
+  ideas,
   onStartStudy,
+  onAskIdeas,
+  onShowIdeas,
   starting,
   needsKey,
 }: {
   studies: StudySummary[];
+  /** Ideas already proposed, to show on the gap they were made for. */
+  ideas: IdeaBatch[];
   onStartStudy: StartStudy;
+  /** Propose ideas for a gap or for a sub-problem's strongest gaps. */
+  onAskIdeas: (options: JobOptions) => void;
+  onShowIdeas: () => void;
   /** Key of the study being created (sub-problem id, optionally with the focus), or null. */
   starting: string | null;
   needsKey: ReactNode;
@@ -123,7 +135,7 @@ export default function FrontierSection({
           >
             {noPapers
               ? 'The scan starts from the papers in the map, so the workspace needs papers first.'
-              : 'The scan splits the field into sub-problems, searches each one in depth and measures how settled it is: how much has been published and how fast that is growing. It then reads the limitations and future-work sections of the newest key papers, and searches for existing work on every gap before showing it. It finds the gaps; it does not write ideas for you. Expect several minutes.'}
+              : 'The scan splits the field into sub-problems, searches each one in depth and measures how settled it is: how much has been published and how fast that is growing. It then reads the limitations and future-work sections of the newest key papers, and searches for existing work on every gap before showing it. It finds the gaps. Ideas are proposed only when you ask for them on a gap. Expect several minutes.'}
           </EmptyState>
         )
       ) : (
@@ -137,7 +149,10 @@ export default function FrontierSection({
           <FrontierPanel
             frontier={frontier}
             studies={studies}
+            ideas={ideas}
             onStartStudy={onStartStudy}
+            onAskIdeas={onAskIdeas}
+            onShowIdeas={onShowIdeas}
             starting={starting}
             onOpenStudy={openStudy}
             actions={
@@ -227,7 +242,22 @@ function CheckHealth({
 function PlainWords({ frontier, canRun, onWrite }: { frontier: FrontierData; canRun: boolean; onWrite: () => void }) {
   const points = frontier.subproblems.flatMap((sp) => sp.open);
   const bare = points.filter((pt) => !pt.title).length;
-  if (bare === 0) return null;
+  if (bare === 0 && frontier.brief) return null;
+  if (bare === 0) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line p-3" role="status">
+        <Type size={18} className="shrink-0 text-ink-2" aria-hidden="true" />
+        <p className="min-w-[14rem] flex-1 text-[13px] leading-relaxed text-ink-2">
+          <span className="font-semibold text-ink">This scan has no field brief yet.</span> Add a one-minute introduction to the field and plain definitions of
+          the terms its gaps use. The scan and its checks stay as they are.
+        </p>
+        <button type="button" className="btn btn-outline shrink-0" disabled={!canRun} title={canRun ? undefined : 'Another job is running. Try again when it has finished.'} onClick={onWrite}>
+          <Type size={15} aria-hidden="true" />
+          Write the field brief
+        </button>
+      </div>
+    );
+  }
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line p-3" role="status">
       <Type size={18} className="shrink-0 text-ink-2" aria-hidden="true" />
@@ -235,7 +265,8 @@ function PlainWords({ frontier, canRun, onWrite }: { frontier: FrontierData; can
         <span className="font-semibold text-ink">
           {bare === points.length ? 'These gaps are shown in their precise wording.' : `${bare} gap${bare === 1 ? ' is' : 's are'} shown in the precise wording only.`}
         </span>{' '}
-        Add a short title and a plain explanation to each. This only rewrites what is shown: the scan and its checks stay as they are.
+        Add a short title and a plain explanation to each{frontier.brief ? '' : ', and a one-minute brief of the field'}. This only rewrites what is shown: the
+        scan and its checks stay as they are.
       </p>
       <button type="button" className="btn btn-outline shrink-0" disabled={!canRun} title={canRun ? undefined : 'Another job is running. Try again when it has finished.'} onClick={onWrite}>
         <Type size={15} aria-hidden="true" />
@@ -265,6 +296,122 @@ function LevelChip({ level }: { level: GapLevel }) {
       <span className="h-2 w-2 rounded-full" style={hollow ? { boxShadow: `inset 0 0 0 1.5px ${l.color}` } : { background: l.color }} aria-hidden="true" />
       {l.label}
     </span>
+  );
+}
+
+/** The terms the field brief defines, for the texts that use them. */
+const Terms = createContext<{ pattern: RegExp; meaning: Map<string, string> } | null>(null);
+
+function termsOf(brief: FieldBrief | null): { pattern: RegExp; meaning: Map<string, string> } | null {
+  const terms = (brief?.terms ?? []).filter((t) => t.term.trim().length > 1);
+  if (terms.length === 0) return null;
+  const escaped = [...terms].sort((a, b) => b.term.length - a.term.length).map((t) => t.term.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  try {
+    return {
+      pattern: new RegExp(`(?<![\\p{L}\\p{N}])(${escaped.join('|')})(?![\\p{L}\\p{N}])`, 'giu'),
+      meaning: new Map(terms.map((t) => [t.term.trim().toLowerCase(), t.meaning])),
+    };
+  } catch {
+    return null; // an older browser without lookbehind: the glossary list still shows the terms
+  }
+}
+
+/** Text with each defined term marked on its first use; the definition shows on hover and to screen readers. */
+function Glossed({ text }: { text: string }) {
+  const terms = useContext(Terms);
+  if (!terms || !text) return <>{text}</>;
+  const parts = text.split(terms.pattern);
+  if (parts.length === 1) return <>{text}</>;
+  const seen = new Set<string>();
+  return (
+    <>
+      {parts.map((part, i) => {
+        const meaning = i % 2 === 1 ? terms.meaning.get(part.toLowerCase()) : undefined;
+        if (!meaning || seen.has(part.toLowerCase())) return part;
+        seen.add(part.toLowerCase());
+        return (
+          <abbr key={i} title={meaning} className="cursor-help underline decoration-ink-3 decoration-dotted underline-offset-[3px]">
+            {part}
+          </abbr>
+        );
+      })}
+    </>
+  );
+}
+
+const LS_BRIEF = 'ros.fieldBriefOpen';
+
+/** The field in one minute: what it is after, how it is attacked, what is settled, where the activity is. */
+function FieldBriefCard({ brief }: { brief: FieldBrief }) {
+  const [open, setOpen] = useState(() => {
+    try {
+      return window.localStorage.getItem(LS_BRIEF) !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const id = useId();
+  const toggle = () => {
+    setOpen((v) => {
+      try {
+        window.localStorage.setItem(LS_BRIEF, v ? '0' : '1');
+      } catch {
+        /* private mode: the choice just does not persist */
+      }
+      return !v;
+    });
+  };
+  return (
+    <div className="border-t border-line px-3 py-2.5">
+      <button type="button" className="tap-row flex items-center gap-1.5 text-[13px] font-semibold text-ink hover:text-ink" onClick={toggle} aria-expanded={open} aria-controls={id}>
+        <ChevronDown size={14} className={`shrink-0 text-ink-3 transition-transform ${open ? '' : '-rotate-90'}`} aria-hidden="true" />
+        The field in one minute
+      </button>
+      {open && (
+        <div id={id} className="mt-2 space-y-3 pl-5">
+          <p className="text-[13px] leading-relaxed text-ink">{brief.goal}</p>
+          <div className="grid gap-x-6 gap-y-3 lg:grid-cols-2">
+            {brief.approaches.length > 0 && (
+              <div>
+                <h3 className="section-title mb-1">Main approaches</h3>
+                <ul className="list-disc space-y-1 pl-4 text-[13px] leading-relaxed text-ink-2">
+                  {brief.approaches.map((a, i) => (
+                    <li key={i}>{a}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <div className="space-y-3">
+              {brief.settled && (
+                <div>
+                  <h3 className="section-title mb-1">Largely settled</h3>
+                  <p className="text-[13px] leading-relaxed text-ink-2">{brief.settled}</p>
+                </div>
+              )}
+              {brief.active && (
+                <div>
+                  <h3 className="section-title mb-1">Where the activity is</h3>
+                  <p className="text-[13px] leading-relaxed text-ink-2">{brief.active}</p>
+                </div>
+              )}
+            </div>
+          </div>
+          {brief.terms.length > 0 && (
+            <Fold label="Terms used in the gaps" count={brief.terms.length}>
+              <dl className="grid gap-x-6 gap-y-1.5 text-[13px] leading-relaxed sm:grid-cols-2">
+                {brief.terms.map((t) => (
+                  <div key={t.term}>
+                    <dt className="inline font-semibold text-ink">{t.term}: </dt>
+                    <dd className="inline text-ink-2">{t.meaning}</dd>
+                  </div>
+                ))}
+              </dl>
+            </Fold>
+          )}
+          <p className="text-xs leading-relaxed text-ink-3">Written by a model from this scan alone. It introduces the field; the gaps below are what was checked.</p>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -425,9 +572,15 @@ function FrontierPanel({
   starting,
   onOpenStudy,
   actions,
+  ideas,
+  onAskIdeas,
+  onShowIdeas,
 }: {
   frontier: FrontierData;
   studies: StudySummary[];
+  ideas: IdeaBatch[];
+  onAskIdeas: (options: JobOptions) => void;
+  onShowIdeas: () => void;
   onStartStudy: StartStudy;
   starting: string | null;
   onOpenStudy: (id: string) => void;
@@ -435,9 +588,11 @@ function FrontierPanel({
   actions: ReactNode;
 }) {
   const [legend, setLegend] = useState(false);
+  const terms = useMemo(() => termsOf(frontier.brief), [frontier.brief]);
   const frontierCount = frontier.subproblems.filter((sp) => sp.is_frontier).length;
   const openCount = frontier.subproblems.reduce((n, sp) => n + sp.open.filter((pt) => supportOf(pt) === 'corroborated').length, 0);
   return (
+    <Terms.Provider value={terms}>
     <section className="card overflow-hidden" aria-label="Field frontier">
       <header className="flex flex-wrap items-start gap-x-3 gap-y-2 px-3 py-2.5">
         <div className="flex min-w-[14rem] flex-1 items-start gap-2">
@@ -471,12 +626,25 @@ function FrontierPanel({
           </p>
         </dl>
       )}
+      {frontier.brief && <FieldBriefCard brief={frontier.brief} />}
       <ul className="border-t border-line">
         {frontier.subproblems.map((sp, i) => (
-          <SubproblemRow key={sp.id} sub={sp} initiallyOpen={i === 0} studies={studies} onStartStudy={onStartStudy} starting={starting} onOpenStudy={onOpenStudy} />
+          <SubproblemRow
+            key={sp.id}
+            sub={sp}
+            initiallyOpen={i === 0}
+            studies={studies}
+            ideas={ideas}
+            onStartStudy={onStartStudy}
+            onAskIdeas={onAskIdeas}
+            onShowIdeas={onShowIdeas}
+            starting={starting}
+            onOpenStudy={onOpenStudy}
+          />
         ))}
       </ul>
     </section>
+    </Terms.Provider>
   );
 }
 
@@ -484,13 +652,19 @@ function SubproblemRow({
   sub,
   initiallyOpen,
   studies,
+  ideas,
   onStartStudy,
+  onAskIdeas,
+  onShowIdeas,
   starting,
   onOpenStudy,
 }: {
   sub: Subproblem;
   initiallyOpen: boolean;
   studies: StudySummary[];
+  ideas: IdeaBatch[];
+  onAskIdeas: (options: JobOptions) => void;
+  onShowIdeas: () => void;
   onStartStudy: StartStudy;
   starting: string | null;
   onOpenStudy: (id: string) => void;
@@ -508,13 +682,18 @@ function SubproblemRow({
   const busy = starting !== null;
   const shared = sub.open.filter((pt) => supportOf(pt) === 'corroborated');
   const leads = sub.open.filter((pt) => supportOf(pt) !== 'corroborated');
+  // Ideas made for a gap stay with it when a re-check rewords the gap.
+  const ideasFor = (pt: SubproblemPoint) => ideas.reduce((n, b) => n + b.ideas.filter((idea) => wordings(pt).includes(idea.gap)).length, 0);
   const gapItem = (pt: SubproblemPoint, i: number) => {
     const key = `${sub.id}:${pt.point}`;
+    const proposed = ideasFor(pt);
     return (
       <GapRow
         key={`${i}:${pt.point}`}
         point={pt}
         study={studyFor(pt)}
+        ideaCount={proposed}
+        onIdeas={() => (proposed > 0 ? onShowIdeas() : onAskIdeas({ subproblem_id: sub.id, gap: pt.point }))}
         busy={busy}
         starting={starting === key}
         waiting={job !== null}
@@ -559,8 +738,14 @@ function SubproblemRow({
       {open && (
         <div className="space-y-3 px-3 pb-4 pl-9">
           <div className="space-y-1.5">
-            <p className="text-[13px] leading-relaxed text-ink-2">{sub.about || sub.definition}</p>
-            {sub.summary && <p className="text-[13px] leading-relaxed text-ink">{sub.summary}</p>}
+            <p className="text-[13px] leading-relaxed text-ink-2">
+              <Glossed text={sub.about || sub.definition} />
+            </p>
+            {sub.summary && (
+              <p className="text-[13px] leading-relaxed text-ink">
+                <Glossed text={sub.summary} />
+              </p>
+            )}
           </div>
 
           {shared.length > 0 ? (
@@ -630,7 +815,19 @@ function SubproblemRow({
                 Study this sub-problem
               </button>
             )}
-            <span className="text-xs text-ink-3">Covers the whole sub-problem rather than one gap.</span>
+            {sub.open.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={job !== null}
+                title={job ? 'Another job is running.' : 'Propose ideas for the strongest gaps of this sub-problem. Each is searched for before it is shown.'}
+                onClick={() => onAskIdeas({ subproblem_id: sub.id })}
+              >
+                <Lightbulb size={15} aria-hidden="true" />
+                Propose ideas
+              </button>
+            )}
+            <span className="text-xs text-ink-3">Both cover the whole sub-problem rather than one gap.</span>
           </div>
         </div>
       )}
@@ -660,6 +857,8 @@ function gapFacts(pt: SubproblemPoint): string {
 function GapRow({
   point,
   study,
+  ideaCount,
+  onIdeas,
   busy,
   starting,
   waiting,
@@ -669,6 +868,10 @@ function GapRow({
 }: {
   point: SubproblemPoint;
   study: StudySummary | undefined;
+  /** Ideas already proposed for this gap. */
+  ideaCount: number;
+  /** Propose ideas for this gap, or show the ones there are. */
+  onIdeas: () => void;
   busy: boolean;
   starting: boolean;
   waiting: boolean;
@@ -687,13 +890,31 @@ function GapRow({
             <LevelChip level={point.level ?? 'unverified'} />
             {point.title && <h3 className="text-sm font-semibold leading-snug text-ink">{point.title}</h3>}
           </div>
-          <p className={`mt-1 text-[13px] ${point.title ? 'leading-relaxed text-ink-2' : 'leading-snug text-ink'}`}>{point.title ? point.plain : point.point}</p>
+          <p className={`mt-1 text-[13px] ${point.title ? 'leading-relaxed text-ink-2' : 'leading-snug text-ink'}`}>
+            <Glossed text={(point.title ? point.plain : point.point) ?? ''} />
+          </p>
           <p className="mt-1 text-xs text-ink-3">{gapFacts(point)}</p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           <button type="button" className="btn btn-ghost" onClick={() => setDetails((v) => !v)} aria-expanded={details} aria-controls={id}>
             <ChevronDown size={15} className={`transition-transform ${details ? 'rotate-180' : ''}`} aria-hidden="true" />
             Details
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={ideaCount === 0 && waiting}
+            title={
+              ideaCount > 0
+                ? 'See the ideas proposed for this gap.'
+                : waiting
+                  ? 'Another job is running.'
+                  : 'Propose ideas for this gap from its evidence. Each is searched for in the literature before it is shown.'
+            }
+            onClick={onIdeas}
+          >
+            <Lightbulb size={15} aria-hidden="true" />
+            {ideaCount > 0 ? `Ideas · ${ideaCount}` : 'Ideas'}
           </button>
           {study ? (
             <button type="button" className="btn btn-outline" onClick={() => onOpenStudy(study.id)}>
@@ -719,7 +940,7 @@ function GapRow({
           {point.title && (
             <p className="text-[13px] leading-snug text-ink">
               <span className="section-title mb-0.5 block">The gap, precisely</span>
-              {point.point}
+              <Glossed text={point.point} />
             </p>
           )}
           <PointEvidence point={point} onOpenPaper={onOpenPaper} />

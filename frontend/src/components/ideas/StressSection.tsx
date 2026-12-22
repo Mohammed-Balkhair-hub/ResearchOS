@@ -35,7 +35,7 @@ const SEVERITY: Record<'high' | 'medium' | 'low', { label: string; color: string
 let shownCritiqueId: string | null = null;
 
 /** "Stress-test my idea": an adversarial review of an idea the user brings. */
-export default function StressSection({ needsKey }: { needsKey: ReactNode }) {
+export default function StressSection({ needsKey, open }: { needsKey: ReactNode; /** A report to bring into view (asked for from an idea card). */ open?: { id: string; at: number } | null }) {
   const { currentId, settings, versions, lastCritiqueId, job, startJob, cancelJob, reportError } = useApp();
   const [critiques, setCritiques] = useState<IdeaCritique[] | null>(null);
   const [critiquesError, setCritiquesError] = useState<string | null>(null);
@@ -71,6 +71,13 @@ export default function StressSection({ needsKey }: { needsKey: ReactNode }) {
       setActiveCritiqueId(lastCritiqueId);
     }
   }, [lastCritiqueId]);
+
+  const reportRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    setActiveCritiqueId(open.id);
+    window.setTimeout(() => reportRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 60);
+  }, [open]);
 
   const submitIdea = async (e: FormEvent) => {
     e.preventDefault();
@@ -109,7 +116,8 @@ export default function StressSection({ needsKey }: { needsKey: ReactNode }) {
                     </label>
                     <p className="mt-1 text-[13px] leading-relaxed text-ink-2">
                       An adversarial reviewer searches arXiv and the citation indexes for prior work, then attacks the idea: novelty,
-                      fatal flaws, the questions a tough referee would ask, and the cheapest experiment that could kill it.
+                      fatal flaws, the questions a tough referee would ask, and the cheapest experiment that could kill it. It is also
+                      told what your frontier scan found next to the idea: the gaps, what is solved and what was ruled out.
                     </p>
                     <textarea
                       id="idea-input"
@@ -136,6 +144,7 @@ export default function StressSection({ needsKey }: { needsKey: ReactNode }) {
                   <JobCard title="The critic is at work…" stage={job?.stage ?? ''} progress={job?.progress ?? 0} onCancel={() => void cancelJob()} />
                 )}
 
+                <div ref={reportRef} />
                 {activeCritique ? (
                   <CritiqueReport critique={activeCritique} onDelete={() => void removeCritique(activeCritique.id)} onReuse={() => setIdea(activeCritique.idea)} />
                 ) : (
@@ -173,7 +182,7 @@ export default function StressSection({ needsKey }: { needsKey: ReactNode }) {
                               on ? 'border-brand-hover bg-surface shadow-card' : 'border-line bg-surface hover:bg-surface-alt'
                             }`}
                           >
-                            <span className="line-clamp-2 text-[13px] font-medium leading-snug text-ink">{truncate(c.idea, 140)}</span>
+                            <span className="line-clamp-2 text-[13px] font-medium leading-snug text-ink">{c.title || truncate(c.idea, 140)}</span>
                             <span className="mt-1.5 flex items-center gap-2">
                               <span className="badge" style={{ background: v.color, color: v.ink }}>
                                 {v.label}
@@ -212,7 +221,11 @@ function CritiqueReport({ critique, onDelete, onReuse }: { critique: IdeaCritiqu
             </button>
           </div>
         </div>
-        <p className="mt-3 text-[14px] leading-relaxed text-ink">{critique.summary}</p>
+        {critique.title && <h3 className="mt-3 text-[15px] font-semibold leading-snug text-ink">{critique.title}</h3>}
+        <p className={`${critique.title ? 'mt-1.5' : 'mt-3'} text-[14px] leading-relaxed text-ink`}>{critique.summary}</p>
+        {critique.used_scan && (
+          <p className="mt-2 text-xs leading-relaxed text-ink-3">The reviewer was told what your frontier scan found next to this idea: the gaps, what is solved and what was ruled out.</p>
+        )}
         <div className="mt-4 grid grid-cols-3 gap-4">
           <ScoreMeter label="Novelty" value={critique.novelty} max={10} color={BRAND.teal} />
           <ScoreMeter label="Feasibility" value={critique.feasibility} max={10} color={BRAND.green} />
