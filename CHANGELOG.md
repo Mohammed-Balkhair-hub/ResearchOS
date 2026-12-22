@@ -56,6 +56,13 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ### Fixed
 
+- **A heavy PDF can no longer freeze the app.** PDFs were parsed inside the app's own process,
+  and the PDF library blocks everything else while it works: one paper with hundreds of large
+  embedded images stopped the window and the server for good. Each PDF is now parsed in a
+  process of its own, several at a time, with a three-minute limit. A PDF that runs out of time
+  keeps its plain text, so it can still be read and searched, and the log names it. Pictures in
+  image-heavy PDFs are blanked before parsing, which only the text is taken from anyway (one
+  such paper went from over seven minutes to about one).
 - When arXiv stops answering, searches no longer wait out one timeout after another: after three
   failures in a row arXiv is skipped for two minutes and the log says so.
 

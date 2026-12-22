@@ -218,6 +218,7 @@ backend/
     query_builder.py      plain-language direction → search queries
     graph_auditor.py      graph expansion, PageRank, clustering, citation sentences, stance audit
     pdf_extractor.py      PDF download, Markdown, chunking, matrix extraction
+    pdf_worker.py         parses one PDF in a child process, so a slow PDF cannot block the app
     frontier.py           sub-problems, maturity, open aspects grounded in full text and checked by search
     study.py              reading plans, note drafts, context brief and notebook export
     watch.py              per-study check for new work on its gap, the findings list, the gap's status

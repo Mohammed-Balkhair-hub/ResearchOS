@@ -1,7 +1,8 @@
 """Modules 4 & 5 — PDF ingestion and comparison-matrix extraction.
 
 Ingestion   async download (open-access URL → arXiv) → Markdown via pymupdf4llm (or marker-pdf when
-            enabled and installed) → heading-aware chunks in an FTS5 index. Files and chunks are
+            enabled and installed), parsed in a child process with a time limit (see pdf_worker)
+            → heading-aware chunks in an FTS5 index. Files and chunks are
             stored per paper, not per workspace, so a paper is fetched and parsed once ever.
 Extraction  one reader-tier call per paper returns a validated MatrixRow; custom question
             columns are answered in a second, smaller call only for the columns still missing.
@@ -12,20 +13,21 @@ Extraction  one reader-tier call per paper returns a validated MatrixRow; custom
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import httpx
 
 from . import config
 from .llm_client import BudgetExceeded, LLMError
+from .pdf_worker import MAX_PAGES, marker_available  # noqa: F401  (re-exported)
 from .runtime import RunContext
 from .schemas import CustomColumn, LLMCustomAnswers, LLMMatrix
 
 MAX_PDF_BYTES = 45 * 1024 * 1024
-MAX_PAGES = 60
 CHUNK_CHARS = 1800
 FULLTEXT_CHARS = 80_000  # ≈20k tokens handed to the extractor per paper
 
@@ -33,13 +35,6 @@ _parse_sem: asyncio.Semaphore | None = None
 _HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 _BOLD_HEADING = re.compile(r"^\*\*(\d+(?:\.\d+)*\.?\s+[^*]{3,80})\*\*\s*$")
 _REFERENCES = re.compile(r"^(?:\d+\.?\s*)?(references|bibliography|works cited|literature cited)\b", re.I)
-
-
-def marker_available() -> bool:
-    try:
-        return importlib.util.find_spec("marker") is not None
-    except (ImportError, ValueError):
-        return False
 
 
 def markdown_path(paper_id: str) -> Path:
@@ -89,39 +84,45 @@ async def download_pdf(http: httpx.AsyncClient, paper: dict) -> Path | None:
 # ───────────────────────────── Parse & chunk ─────────────────────────────
 
 
-def _to_markdown(pdf_path: Path, parser: str) -> str:
-    if parser == "marker" and marker_available():
-        try:
-            from marker.converters.pdf import PdfConverter
-            from marker.models import create_model_dict
-            from marker.output import text_from_rendered
+PARSE_TIMEOUT = 180.0  # seconds one PDF may take before its parser is stopped
+PLAIN_TIMEOUT = 60.0
+_slow: set[str] = set()  # papers whose full parse was stopped in this session (ingest_pdfs reports them)
 
-            rendered = PdfConverter(artifact_dict=create_model_dict())(str(pdf_path))
-            text, _, _ = text_from_rendered(rendered)
-            if text and text.strip():
-                return text
-        except Exception:
-            pass  # fall back to the default parser
-    try:
-        import pymupdf
-    except ImportError:  # PyMuPDF before 1.24.3 is importable only under its historical name
-        import fitz as pymupdf
-    import pymupdf4llm
 
+def _worker_command(pdf_path: Path, out_path: Path, parser: str) -> tuple[list[str], str | None]:
+    """The command that parses one PDF in a process of its own, and the directory to run it in."""
+    if getattr(sys, "frozen", False):  # the bundled app: its own executable takes --parse-pdf
+        return [sys.executable, "--parse-pdf", str(pdf_path), str(out_path), parser], None
+    return [sys.executable, "-m", "core.pdf_worker", str(pdf_path), str(out_path), parser], str(Path(__file__).resolve().parents[1])
+
+
+async def parse_isolated(pdf_path: Path, parser: str, timeout: float) -> tuple[str, bool]:
+    """Markdown of a PDF, parsed by a child process. Returns (text, timed_out).
+
+    The PDF library holds Python's global lock while it works, so parsing inside this process
+    (even on a worker thread) stops the server and the window until it is done. A child process
+    cannot do that, runs in parallel with the others, and can be stopped when a PDF takes too long."""
+    out_path = config.markdown_dir() / f"{pdf_path.stem}.{os.getpid()}.part"
+    command, cwd = _worker_command(pdf_path, out_path, parser)
+    flags = 0x08000000 | 0x00004000 if os.name == "nt" else 0  # no console window, below-normal priority
     try:
-        pymupdf.set_messages(path=os.devnull)  # the parser is chatty on stdout
-    except Exception:
-        pass
-    with pymupdf.open(str(pdf_path)) as doc:
-        pages = list(range(min(doc.page_count, MAX_PAGES)))
-        # OCR is off: research PDFs carry a text layer, and OCR is slow and needs extra binaries.
-        # Older parser versions do not know every keyword, so fall back progressively.
-        for kwargs in ({"show_progress": False, "use_ocr": False}, {"show_progress": False}, {}):
-            try:
-                return pymupdf4llm.to_markdown(doc, pages=pages, **kwargs)
-            except TypeError:
-                continue
-    return ""
+        proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, creationflags=flags)
+    except OSError:
+        return "", False
+    timed_out = False
+    try:
+        await asyncio.to_thread(proc.wait, timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+    finally:  # also when the job is cancelled or the app is quitting: never leave a parser running
+        if proc.poll() is None:
+            proc.kill()
+            await asyncio.to_thread(proc.wait)
+    try:
+        return (out_path.read_text("utf-8", errors="replace") if proc.returncode == 0 and out_path.exists() else ""), timed_out
+    finally:
+        out_path.unlink(missing_ok=True)
 
 
 def clean_markdown(markdown: str) -> str:
@@ -299,10 +300,14 @@ async def index_pdf(ctx_db, paper_id: str, pdf_path: Path, parser: str) -> bool:
     if _parse_sem is None:
         _parse_sem = asyncio.Semaphore(max(2, min(4, (os.cpu_count() or 4) // 2)))  # parsing is CPU-bound native code
     async with _parse_sem:
-        try:
-            markdown = clean_markdown(await asyncio.to_thread(_to_markdown, pdf_path, parser))
-        except Exception:
-            markdown = ""
+        # marker loads its models in every new process, so it gets much longer.
+        text, timed_out = await parse_isolated(pdf_path, parser, PARSE_TIMEOUT * (5 if parser == "marker" and marker_available() else 1))
+        if timed_out:
+            # Too heavy for the full parse: take the text layer as it is, which is quick, so the
+            # paper can still be read, searched and put in the matrix.
+            _slow.add(paper_id)
+            text, _ = await parse_isolated(pdf_path, "plain", PLAIN_TIMEOUT)
+        markdown = clean_markdown(text)
     if len(markdown.strip()) < 500:  # scanned image PDF or a parser failure
         ctx_db.set_paper(paper_id, pdf_status="failed")
         return False
@@ -349,6 +354,11 @@ async def ingest_pdfs(ctx: RunContext, paper_ids: list[str]) -> dict:
                 ctx.log(f"PDFs processed: {done}/{len(todo)} ({stats['parsed']} parsed)")
 
     await asyncio.gather(*(one(p) for p in todo))
+    slow = [p for p in todo if p["id"] in _slow]
+    if slow:
+        _slow.difference_update(p["id"] for p in slow)
+        ctx.log(f"{len(slow)} PDF{'s' if len(slow) != 1 else ''} took too long to parse in full (very large or image-heavy), so only "
+                f"the plain text was kept: " + "; ".join(p["title"][:70] for p in slow[:4]) + ("…" if len(slow) > 4 else "") + ".", "warn")
     return stats
 
 

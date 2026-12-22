@@ -116,6 +116,68 @@ def test_chunking_keeps_sections_and_body_drops_references():
     assert pdf_extractor.clean_markdown("a <!-- Start of picture text --> junk <!-- End of picture text --> b<br>c") .split() == ["a", "b", "c"]
 
 
+def test_a_pdf_is_parsed_in_its_own_process_and_a_slow_one_cannot_hold_up_the_app(db, monkeypatch):
+    import pymupdf
+
+    from core import pdf_worker
+
+    # A paper with a text layer and one embedded picture.
+    pdf = config.pdf_dir() / "ptest.pdf"
+    doc = pymupdf.open()
+    picture = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 200, 200))
+    picture.clear_with(180)
+    for n in range(3):
+        page = doc.new_page()
+        page.insert_text((72, 90), f"{n + 1} Section heading number {n + 1}", fontsize=15)
+        page.insert_textbox(pymupdf.Rect(72, 110, 520, 420), "We study streaming reconstruction and report what remains open. " * 14, fontsize=10)
+        if n == 0:
+            page.insert_image(pymupdf.Rect(72, 440, 272, 640), pixmap=picture)
+    doc.save(str(pdf))
+    doc.close()
+
+    # Images are blanked only past a size where they dominate the parse, and the text is unaffected.
+    with pymupdf.open(str(pdf)) as opened:
+        assert pdf_worker.blank_heavy_images(opened, [0, 1, 2]) == 0
+        assert pdf_worker.blank_heavy_images(opened, [0, 1, 2], limit=1000) == 1
+        assert "streaming reconstruction" in opened[0].get_text()
+
+    pid = db.upsert_paper(PaperRecord(title="A paper to parse", doi="10.9/parse"))
+
+    async def go():
+        # The parse runs in a child process: this process's own loop keeps turning while it does.
+        ticks = 0
+
+        async def tick():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        ticker = asyncio.create_task(tick())
+        text, timed_out = await pdf_extractor.parse_isolated(pdf, "pymupdf4llm", 120)
+        ticker.cancel()
+        assert not timed_out and "streaming reconstruction" in text and ticks > 5
+
+        # A parser that does not finish in time is stopped, not waited for.
+        started = asyncio.get_running_loop().time()
+        assert await pdf_extractor.parse_isolated(pdf, "pymupdf4llm", 0.01) == ("", True)
+        assert asyncio.get_running_loop().time() - started < 5
+        assert not list(config.markdown_dir().glob("*.part"))
+
+        # Indexing such a PDF falls back to its plain text, so the paper is still readable and searchable.
+        monkeypatch.setattr(pdf_extractor, "PARSE_TIMEOUT", 0.01)
+        pdf_extractor.reset_parse_limiter()
+        assert await pdf_extractor.index_pdf(db, pid, pdf, "pymupdf4llm")
+        assert pid in pdf_extractor._slow
+
+    asyncio.run(go())
+    pdf_extractor.reset_parse_limiter()
+    pdf_extractor._slow.clear()
+    assert db.get_paper(pid)["pdf_status"] == "parsed" and "streaming reconstruction" in pdf_extractor.read_markdown(pid)
+    assert db.search_chunks([pid], "streaming reconstruction")
+    assert pdf_worker.main(["only", "two"]) == 2
+
+
 def test_extract_json_tolerates_fences_and_prose():
     assert extract_json('```json\n{"a": 1}\n```') == {"a": 1}
     assert extract_json('Sure! Here it is: {"a": {"b": [1, 2]}} hope that helps') == {"a": {"b": [1, 2]}}

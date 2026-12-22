@@ -6,6 +6,8 @@ the default browser is opened instead and the process keeps serving until it is 
 
     --headless    serve without opening a window (also RESEARCHOS_HEADLESS=1)
     --selfcheck   print the bundled component versions and exit
+    --parse-pdf <pdf> <out.md> <parser>
+                  parse one PDF and exit; the server runs this as a child process for each PDF
 """
 
 from __future__ import annotations
@@ -72,6 +74,11 @@ def _selfcheck() -> int:
 
 def run() -> None:
     multiprocessing.freeze_support()
+    if "--parse-pdf" in sys.argv:  # before anything heavy is imported: this runs once per PDF
+        from core import pdf_worker
+
+        at = sys.argv.index("--parse-pdf")
+        sys.exit(pdf_worker.main(sys.argv[at + 1 : at + 4]))
     if "--selfcheck" in sys.argv:
         sys.exit(_selfcheck())
     headless = "--headless" in sys.argv or os.environ.get("RESEARCHOS_HEADLESS") == "1"
