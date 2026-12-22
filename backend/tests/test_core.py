@@ -225,6 +225,15 @@ def test_settings_from_before_the_reader_tier_get_their_providers_cheap_model():
     settings = config.load_settings()
     assert settings.models.reader == "google/gemini-3.1-flash-lite"  # not another provider's default
     assert settings.models.workhorse == "anthropic/claude-sonnet-5.5" and settings.api_keys["openrouter"].endswith("6789")
+    # Chat and gap analysis got models of their own later. Each keeps the model its tasks were using,
+    # so an upgrade changes neither quality nor cost until the user chooses otherwise.
+    assert (settings.models.chat, settings.models.gaps) == ("anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5")
+    for preset in config.PRESETS.values():
+        assert (preset["models"]["chat"], preset["models"]["gaps"]) == (preset["models"]["reasoning"], preset["models"]["workhorse"]), preset["label"]
+    # They are then set independently: a strong model for gaps and ideas does not make every chat message expensive.
+    changed = config.update_settings({"models": {"chat": "google/gemini-3.1-flash-lite", "gaps": "anthropic/claude-opus-5.5"}}).models
+    assert (changed.chat, changed.gaps, changed.reasoning, changed.workhorse) == (
+        "google/gemini-3.1-flash-lite", "anthropic/claude-opus-5.5", "anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5")
     # Every preset puts a cheap model on the tier that reads full PDFs.
     for preset in config.PRESETS.values():
         price = config.price_for(preset["models"]["reader"])
@@ -820,6 +829,15 @@ def test_ideas_are_proposed_for_a_gap_searched_for_and_the_stress_test_knows_the
     asyncio.run(pipeline.run_critique(ctx, {"idea": "Quantum annealing schedules for protein folding on superconducting hardware."}))
     assert not db.critiques(wid)[0]["used_scan"] and "frontier scan established" not in llm.prompts["idea_critique"]
 
+    # Which model setting each task uses. Judging gaps, ideas and new papers against the literature has its own
+    # (gaps); proposing ideas and the review use the strongest (reasoning); neither is the chat's.
+    used = {purpose: tier for purpose, tier in db.query("SELECT DISTINCT purpose, tier FROM llm_calls WHERE workspace_id=?", (wid,))}
+    assert {k: used[k] for k in ("frontier_decompose", "frontier_assess", "frontier_merge", "frontier_verify", "frontier_explain", "frontier_brief",
+                                 "ideas_propose", "ideas_check", "idea_critique")} == {
+        "frontier_decompose": "reasoning", "frontier_assess": "gaps", "frontier_merge": "gaps", "frontier_verify": "gaps",
+        "frontier_explain": "workhorse", "frontier_brief": "workhorse", "ideas_propose": "reasoning", "ideas_check": "gaps", "idea_critique": "reasoning"}
+    assert "chat" not in used.values()
+
 
 def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
     config.reset_cache()
@@ -1005,6 +1023,7 @@ def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
     events = asyncio.run(ask(sid))
     assert events[0]["type"] == "sources" and {s["paper_id"] for s in events[0]["sources"]} <= set(rebuilt)
     assert events[-1]["type"] == "done" and "study_tutor" in llm.calls
+    assert db.one("SELECT tier FROM llm_calls WHERE purpose='study_tutor'")[0] == "chat"  # the tutor answers with the chat model
     assert len(db.chat_messages(wid, sid)) == 2 and db.chat_messages(wid) == [] and db.chat_messages(wid, whole) == []
 
     # Stress-testing the reader's own idea still works.

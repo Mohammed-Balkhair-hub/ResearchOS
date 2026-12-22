@@ -81,7 +81,7 @@ seeds ──► citers of the seeds + references the seeds share + hubs the whol
                                                          │
                               PageRank · clusters (citations + bibliographic coupling)
                                                          │
-          PDFs ──► Markdown ──► passage index ──► workhorse tier: matrix rows (+ your custom columns)
+          PDFs ──► Markdown ──► passage index ──► reader tier: matrix rows (+ your custom columns)
                                                          │
           citation sentences (full text / Semantic Scholar) ──► lite tier: stance verdicts
                                                          │
@@ -151,7 +151,7 @@ A check is as good as the search behind it: it matches words, so a paper that so
 Nothing proposes ideas by default. You ask for them on a gap, on a sub-problem (its strongest gaps) or inside a study, and they are built from what the scan already established ([`ideas.py`](backend/core/ideas.py)):
 
 1. **Pack.** The gap and the words of the papers that state it, the nearest solved work and what separates the two, the closest papers and where they stop, what the check ruled out, how the niche's key papers work, and mechanisms from the rest of the map that could be borrowed. Inside a study, your own notes are added. Every item is numbered so that an idea can say what it rests on.
-2. **Propose.** One reasoning-tier call writes up to six candidates along different routes: borrow a mechanism from another sub-problem or field, drop an assumption every key paper shares, reconcile a trade-off, or make the gap measurable. Each carries its mechanism, the evidence behind it, why it has not been done, the smallest experiment, the main risk and the result that would kill it.
+2. **Propose.** One call to the Ideas model writes up to six candidates along different routes: borrow a mechanism from another sub-problem or field, drop an assumption every key paper shares, reconcile a trade-off, or make the gap measurable. Each carries its mechanism, the evidence behind it, why it has not been done, the smallest experiment, the main risk and the result that would kill it.
 3. **Search.** Each candidate is then looked for the way a gap is checked: OpenAlex, arXiv, the map and the papers the gap's own check found closest. Already done: dropped, and listed with the paper that does it. Partly done: kept, with the closest work and what the idea still adds. A search that read fewer than six papers is marked as weak. At most four ideas are kept.
 
 **Stress-test** on an idea runs the adversarial review on it. The reviewer, for a proposed idea or one you type yourself, is told what the scan established next to it (the gaps it is closest to, what is solved there, what the check ruled out) and reads the papers behind those verdicts as prior work, so an idea that repeats a ruled-out gap is not left to the luck of one search.
@@ -170,14 +170,18 @@ An idea that survives is a starting point that has been looked for, not a paper:
 
 ## Models, tiers and cost
 
-Work is routed to four tiers, each with its own model ID (Settings → Models). Any model ID can be typed into any tier; once a key is saved the fields suggest the provider's live model list, and **Test** confirms a model works in one call.
+Each kind of work has its own model ID (Settings → Models). Any model ID can be typed into any field; once a key is saved the fields suggest the provider's live model list, and **Test** confirms a model works in one call.
 
-| Tier | Used for | Volume |
+| Setting | Used for | Volume |
 |---|---|---|
 | Lite | query expansion, abstract triage, cluster names, stance verdicts | many small calls |
-| Reader | every full PDF → comparison matrix | the most tokens of any tier; cheap by default |
-| Workhorse | sub-problem assessment, the check on each open point, reading-plan curation, note drafts | one call per sub-problem, open point, plan or paper |
-| Reasoning | sub-problem decomposition, chat and tutor, adversarial critique | few, large |
+| Reader | every full PDF → comparison matrix | the most tokens of any setting; cheap by default |
+| Workhorse | reading-plan curation, note drafts, plain summaries of gaps, the field brief | one call per plan, paper or sub-problem |
+| Chat | the grounded chat and the study tutor | one call per message |
+| Gap analysis | what is solved and open in each sub-problem, the check on every gap, on every proposed idea and on new papers for a study | about a hundred calls per frontier scan |
+| Ideas | sub-problem decomposition, proposing ideas, the stress-test review | few, large |
+
+Chat and Gap analysis are separate from Ideas on purpose: you can put your strongest model on the few calls that propose ideas, a strong one on gap analysis, and a modest one on chat, where cost follows how much you talk to it. A heavy model on Gap analysis raises the cost of a scan the most, because that is where a scan makes most of its calls. Settings saved before these two existed keep the models their tasks were using (Chat the Ideas model, Gap analysis the Workhorse model), so upgrading changes nothing until you choose.
 
 Every call is logged with its tokens and estimated cost (sidebar → Spend), and a per-run **budget** stops a job before it exceeds the amount you set. Reading full papers is the largest share of a run, which is why the Reader tier defaults to a cheap model for every provider: a first map costs cents. Put a stronger model there only if you find the extracted facts unreliable.
 

@@ -1,7 +1,7 @@
 """Module 6 — grounded chat, gap synthesis and the devil's advocate.
 
 Grounded chat     BM25 retrieval over the parsed full text of the papers in scope (plus abstract /
-                  matrix "cards" for papers without a PDF), answered by the reasoning tier with
+                  matrix "cards" for papers without a PDF), answered by the chat tier with
                   numbered citations that map back to exact passages.
 Gap discovery     lives in frontier.py (decompose → deep-dive → claim → verify); this module supplies
                   its evidence digest and the live prior-work search it shares with the critic.
@@ -257,7 +257,7 @@ async def chat_stream(llm: LLMClient, db: Database, wid: str, message: str, scop
     )
     answer = ""
     try:
-        async for delta in llm.stream("reasoning", prompt, system=system, purpose="study_tutor" if study else "grounded_chat",
+        async for delta in llm.stream("chat", prompt, system=system, purpose="study_tutor" if study else "grounded_chat",
                                       ctx=LLMContext(workspace_id=wid), max_tokens=7000 if study else 6000):
             answer += delta
             yield {"type": "delta", "text": delta}

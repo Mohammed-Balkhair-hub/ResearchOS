@@ -29,9 +29,9 @@ VERSION = __version__
 DEFAULT_PORT = 8787
 
 Provider = Literal["gemini", "openai", "anthropic", "openrouter"]
-Tier = Literal["lite", "reader", "workhorse", "reasoning"]
+Tier = Literal["lite", "reader", "workhorse", "chat", "gaps", "reasoning"]
 PROVIDERS: tuple[str, ...] = ("gemini", "openai", "anthropic", "openrouter")
-TIERS: tuple[str, ...] = ("lite", "reader", "workhorse", "reasoning")
+TIERS: tuple[str, ...] = ("lite", "reader", "workhorse", "chat", "gaps", "reasoning")
 
 
 # ───────────────────────────── Paths ─────────────────────────────
@@ -75,8 +75,17 @@ def markdown_dir() -> Path:
 # Lite      → abstract triage, stance checks, labels (many small calls)
 # Reader    → reads every full PDF into the comparison matrix. By far the most tokens of a run, and
 #             a find-and-copy task, so the presets put a cheap model here: a first run costs cents.
-# Workhorse → analysis: assessing sub-problems, curating reading plans, drafting notes
-# Reasoning → splitting a field into sub-problems, tutor chat, adversarial critique
+# Workhorse → curating reading plans, drafting notes, plain summaries and the field brief
+# Chat      → the grounded chat and the study tutor. One call per message, so what it costs follows
+#             how much you talk to it; it has its own setting so that a strong model elsewhere does
+#             not make every question expensive.
+# Gaps      → judging what is solved and what is open in a sub-problem, and checking every gap, every
+#             idea and every new paper against the literature. About a hundred calls per scan.
+# Reasoning → splitting a field into sub-problems, proposing ideas, the adversarial critique. A few
+#             calls per run: the place for the strongest model.
+#
+# The presets give Chat the Reasoning model and Gaps the Workhorse model, which is what those
+# tasks used before they had settings of their own.
 #
 # Model line-ups move fast. These are defaults only: every tier accepts any model ID, the
 # Settings dialog offers the provider's live model list, and "Test" verifies a model in one call.
@@ -84,21 +93,21 @@ def markdown_dir() -> Path:
 PRESETS: dict[str, dict] = {
     "gemini": {
         "label": "Google Gemini",
-        "models": {"lite": "gemini-3.1-flash-lite", "reader": "gemini-3.1-flash-lite", "workhorse": "gemini-3.8-flash", "reasoning": "gemini-3.1-pro-preview"},
+        "models": {"lite": "gemini-3.1-flash-lite", "reader": "gemini-3.1-flash-lite", "workhorse": "gemini-3.8-flash", "chat": "gemini-3.1-pro-preview", "gaps": "gemini-3.8-flash", "reasoning": "gemini-3.1-pro-preview"},
         "key_url": "https://aistudio.google.com/apikey",
         "suggestions": ["gemini-4-carbon", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"],
         "module": "google.genai",
     },
     "openai": {
         "label": "OpenAI",
-        "models": {"lite": "gpt-6-luna", "reader": "gpt-6-luna", "workhorse": "gpt-6.1-terra", "reasoning": "gpt-6.2-sol"},
+        "models": {"lite": "gpt-6-luna", "reader": "gpt-6-luna", "workhorse": "gpt-6.1-terra", "chat": "gpt-6.2-sol", "gaps": "gpt-6.1-terra", "reasoning": "gpt-6.2-sol"},
         "key_url": "https://platform.openai.com/api-keys",
         "suggestions": ["gpt-6.3-astra", "gpt-5.4-mini", "gpt-5.4", "gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "gpt-4o"],
         "module": "openai",
     },
     "anthropic": {
         "label": "Anthropic Claude",
-        "models": {"lite": "claude-haiku-5-5", "reader": "claude-haiku-5-5", "workhorse": "claude-sonnet-5-5", "reasoning": "claude-opus-5-5"},
+        "models": {"lite": "claude-haiku-5-5", "reader": "claude-haiku-5-5", "workhorse": "claude-sonnet-5-5", "chat": "claude-opus-5-5", "gaps": "claude-sonnet-5-5", "reasoning": "claude-opus-5-5"},
         "key_url": "https://platform.claude.com/settings/keys",
         "suggestions": ["claude-fable-5-2", "claude-sonnet-5", "claude-opus-5", "claude-haiku-4-5"],
         "module": "anthropic",
@@ -109,7 +118,7 @@ PRESETS: dict[str, dict] = {
             "lite": "google/gemini-3.1-flash-lite",
             "reader": "google/gemini-3.1-flash-lite",
             "workhorse": "anthropic/claude-sonnet-5.5",
-            "reasoning": "anthropic/claude-opus-5.5",
+            "chat": "anthropic/claude-opus-5.5", "gaps": "anthropic/claude-sonnet-5.5", "reasoning": "anthropic/claude-opus-5.5",
         },
         "key_url": "https://openrouter.ai/keys",
         "suggestions": ["deepseek/deepseek-r1", "qwen/qwen3-235b-a22b", "openai/gpt-6.1-terra", "google/gemini-3.8-flash"],
@@ -184,6 +193,8 @@ class TierModels(BaseModel):
     lite: str = PRESETS["gemini"]["models"]["lite"]
     reader: str = PRESETS["gemini"]["models"]["reader"]
     workhorse: str = PRESETS["gemini"]["models"]["workhorse"]
+    chat: str = PRESETS["gemini"]["models"]["chat"]
+    gaps: str = PRESETS["gemini"]["models"]["gaps"]
     reasoning: str = PRESETS["gemini"]["models"]["reasoning"]
 
 
@@ -225,6 +236,13 @@ def load_settings() -> Settings:
                 models = raw.get("models") if isinstance(raw, dict) else None
                 if isinstance(models, dict) and not models.get("reader"):
                     models["reader"] = PRESETS.get(raw.get("provider", "gemini"), PRESETS["gemini"])["models"]["reader"]
+                # Settings written before Chat and Gaps had models of their own: each keeps the model its
+                # tasks were using, so an upgrade changes nothing until the user chooses otherwise.
+                if isinstance(models, dict):
+                    preset = PRESETS.get(raw.get("provider", "gemini"), PRESETS["gemini"])["models"]
+                    for tier, was in (("chat", "reasoning"), ("gaps", "workhorse")):
+                        if not models.get(tier):
+                            models[tier] = models.get(was) or preset[tier]
                 settings = Settings.model_validate(raw)
             except Exception:
                 # A corrupt file must not brick the app; keep it for inspection and start fresh.

@@ -8,6 +8,11 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ### Added
 
+- **Separate models for chat, gap analysis and ideas.** Settings → Models now has a field for
+  *Chat* (the chat and the study tutor), one for *Gap analysis* (what is solved and open, and
+  the check on every gap, idea and new paper) and one for *Ideas* (splitting the field,
+  proposing ideas, the stress-test review). A strong model for gaps and ideas no longer makes
+  every chat message expensive. Existing settings keep the models these tasks were using.
 - **Ideas on demand.** *Ideas* on a gap, *Propose ideas* on a sub-problem or inside a study.
   Nothing is proposed by default. Ideas are built from the gap's evidence: who states it, the
   nearest solved work, the closest papers and where they stop, what the check ruled out, how the

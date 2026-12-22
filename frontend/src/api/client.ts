@@ -14,7 +14,7 @@
 // ───────────────────────────── Domain types ─────────────────────────────
 
 export type Provider = 'gemini' | 'openai' | 'anthropic' | 'openrouter';
-export type Tier = 'lite' | 'reader' | 'workhorse' | 'reasoning';
+export type Tier = 'lite' | 'reader' | 'workhorse' | 'chat' | 'gaps' | 'reasoning';
 export type Stance = 'supporting' | 'contrasting' | 'extending' | 'mentioning';
 export type PaperRole = 'seed' | 'neighbor' | 'manual';
 export type PdfStatus = 'none' | 'parsed' | 'failed' | 'unavailable';
@@ -28,8 +28,13 @@ export interface TierModels {
   lite: string;
   /** Reads every full PDF into the matrix. The highest-volume tier, so the default is a cheap model. */
   reader: string;
-  /** Analysis: assessing sub-problems, curating reading plans, drafting notes. */
+  /** Curating reading plans, drafting notes, plain summaries and the field brief. */
   workhorse: string;
+  /** The chat and the study tutor: one call per message. */
+  chat: string;
+  /** Judging what is solved and open, and checking gaps, ideas and new papers against the literature. */
+  gaps: string;
+  /** Splitting the field into sub-problems, proposing ideas, the stress-test review. */
   reasoning: string;
 }
 

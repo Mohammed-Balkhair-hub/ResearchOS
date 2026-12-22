@@ -24,8 +24,18 @@ const PROVIDERS: Provider[] = ['gemini', 'openai', 'anthropic', 'openrouter'];
 const TIERS: { id: Tier; label: string; hint: string }[] = [
   { id: 'lite', label: 'Lite', hint: 'Triage, labels and stance checks. Many small calls.' },
   { id: 'reader', label: 'Reader', hint: 'Reads every full PDF into the matrix. The highest-volume tier: keep it cheap.' },
-  { id: 'workhorse', label: 'Workhorse', hint: 'Assesses sub-problems, curates reading plans, drafts notes.' },
-  { id: 'reasoning', label: 'Reasoning', hint: 'Splits the field into sub-problems, tutor chat, the adversarial critic.' },
+  { id: 'workhorse', label: 'Workhorse', hint: 'Curates reading plans, drafts notes, writes the plain summaries and the field brief.' },
+  { id: 'chat', label: 'Chat', hint: 'Answers in the chat and the study tutor. One call per message, so this is the one to keep modest if you chat a lot.' },
+  {
+    id: 'gaps',
+    label: 'Gap analysis',
+    hint: 'Judges what is solved and what is open, and checks every gap, every idea and every new paper against the literature. About a hundred calls per frontier scan: a heavy model here raises the cost of a scan the most.',
+  },
+  {
+    id: 'reasoning',
+    label: 'Ideas',
+    hint: 'Splits the field into sub-problems, proposes ideas and writes the stress-test review. A few calls per run: the place for your strongest model.',
+  },
 ];
 
 interface TestResult {
@@ -202,7 +212,7 @@ export default function SettingsModal() {
   const preset = draft && meta ? meta.presets[draft.provider] : null;
   const suggestions = useMemo(() => {
     if (!preset) return [] as string[];
-    return Array.from(new Set([preset.models.lite, preset.models.reader, preset.models.workhorse, preset.models.reasoning, ...preset.suggestions]));
+    return Array.from(new Set([...Object.values(preset.models), ...preset.suggestions]));
   }, [preset]);
   const providerKeyState = (p: Provider): 'set' | 'missing' => {
     const edit = keyEdits[p];
@@ -239,7 +249,7 @@ export default function SettingsModal() {
       ) : (
         <div className="divide-y divide-line">
           {/* ── Provider ── */}
-          <Section title="AI provider" description="One provider powers all three model tiers. Keys stay on this computer in your app data folder.">
+          <Section title="AI provider" description="One provider powers every model below. Keys stay on this computer in your app data folder.">
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="radiogroup" aria-label="AI provider">
               {PROVIDERS.map((p) => {
                 const info = meta.presets[p];
@@ -307,7 +317,7 @@ export default function SettingsModal() {
           {/* ── Models ── */}
           <Section
             title="Models"
-            description="Work is routed to three tiers by difficulty. Use the recommended set or type any model ID your key can access."
+            description="Each kind of work has its own model, so a strong model for gaps and ideas does not make chat expensive. Use the recommended set or type any model ID your key can access."
             action={
               <button type="button" className="btn btn-outline" onClick={() => patch({ models: { ...preset.models } })}>
                 <Wand2 size={15} aria-hidden="true" />
@@ -326,7 +336,7 @@ export default function SettingsModal() {
                 return (
                   <div key={t.id}>
                     <label htmlFor={`model-${t.id}`} className="field-label">
-                      {t.label} tier
+                      {t.label}
                     </label>
                     <div className="flex items-center gap-2">
                       <input

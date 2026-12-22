@@ -1,7 +1,7 @@
 """Provider-agnostic async LLM client: Gemini, OpenAI, Anthropic and OpenRouter.
 
 What every call gets, regardless of provider:
-  * tier routing        — 'lite' | 'workhorse' | 'reasoning' resolve to the model IDs in Settings
+  * tier routing        — 'lite' | 'reader' | 'workhorse' | 'chat' | 'gaps' | 'reasoning' resolve to the model IDs in Settings
   * structured output   — a Pydantic schema is enforced; invalid JSON is fed back for a corrective retry
   * response cache      — identical (model, prompt, schema) requests are answered from SQLite for free,
                           which is what makes incremental updates cheap and re-runs idempotent
@@ -39,7 +39,7 @@ _FALLBACK_BETA = "server-side-fallback-2026-07-01"
 _FALLBACK_MODELS = ("claude-opus-5", "claude-sonnet-5-5", "claude-fable-5", "claude-mythos-5")
 
 _TRANSIENT_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
-_CONCURRENCY = {"lite": 8, "reader": 4, "workhorse": 4, "reasoning": 2}
+_CONCURRENCY = {"lite": 8, "reader": 4, "workhorse": 4, "chat": 2, "gaps": 4, "reasoning": 2}
 
 
 class LLMError(Exception):

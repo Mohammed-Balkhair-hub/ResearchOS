@@ -248,7 +248,7 @@ async def check(ctx: RunContext, idea: LLMIdea, target: dict, anchors: list[str]
         out["note"] = "The search returned nothing to check this against."
         return out
     result = await ctx.llm.structured(
-        "workhorse", LLMIdeaCheck,
+        "gaps", LLMIdeaCheck,
         f"A research idea proposed for this open problem:\n<gap>{target['point']}</gap>\n\n"
         f"<idea>\n{idea.title}\n{idea.pitch}\nMechanism: {idea.mechanism}\n</idea>\n\n"
         f"Results of a search for work that already does this (numbered):\n{_listing(listed, 620)}\n\n"

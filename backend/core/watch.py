@@ -354,7 +354,7 @@ async def check(ctx: RunContext, study_id: str) -> dict:
                            f"{reason.get('note', '')}\n")
         try:
             result = await ctx.llm.structured(
-                "workhorse", LLMWatch,
+                "gaps", LLMWatch,
                 f"A researcher is working on this open problem in the field “{ws.get('query', '')}”"
                 + (f", sub-field “{sub['name']}”" if sub.get("name") else "") + f":\n<gap>{study['gap']}</gap>\n"
                 + (origin + "\n" if origin else "") + status_line

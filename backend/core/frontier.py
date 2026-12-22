@@ -10,7 +10,7 @@ This module therefore goes deeper, one sub-problem at a time:
   3. Read         the newest key papers of each sub-problem in full and pull out what their authors
                   say is still open: limitations, failure cases, future work (no model involved).
   4. Assess       what is solved and what is open, oldest paper first, from those passages plus the
-                  way the papers judge each other where they cite one another (workhorse tier).
+                  way the papers judge each other where they cite one another (gaps tier).
   5. Merge        open points that state the same bottleneck twice into one, keeping every paper,
                   quote and label of both.
   6. Verify       every open point: search for work that already does it, in this sub-field's
@@ -385,7 +385,7 @@ async def assess(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]]
         field = ((ws.get("queries") or [""])[0] or ws.get("query", "")).strip()
         try:
             result = await ctx.llm.structured(
-                "workhorse", LLMSubfieldAssessment,
+                "gaps", LLMSubfieldAssessment,
                 f"Field: {field}\nSub-problem of that field: {sub['name']}\nDefinition: {sub['definition']}\n"
                 f"Papers whose title or abstract match “{sub['core_query']}”: {sub['total_papers'] if sub['total_papers'] is not None else 'unknown'} "
                 f"(per year — {by_year}).\n\n"
@@ -566,7 +566,7 @@ async def merge_duplicates(ctx: RunContext, sub: dict) -> int:
         lines.append(f"[{i}] ({pt['basis'].replace('_', ' ')}) {pt['point']}\n    evidence: {said}")
     try:
         result = await ctx.llm.structured(
-            "workhorse", LLMDuplicates,
+            "gaps", LLMDuplicates,
             f"Sub-problem: {sub['name']}\n\nThese open points were drawn from its papers. The same bottleneck may be listed twice, "
             "seen from two angles (once as a paper's future work and once as a trade-off, for example).\n\n"
             + "\n".join(lines)
@@ -729,7 +729,7 @@ async def verify_point(ctx: RunContext, sub: dict, pt: dict, pool: list[tuple[st
         for pid, rec in listed:
             screened[pid] = rec
         result = await ctx.llm.structured(
-            "workhorse", LLMPointCheck,
+            "gaps", LLMPointCheck,
             f"Claimed open problem in the sub-field “{sub['name']}”:\n<claim>{pt['point']}</claim>\nWhere the claim comes from: {origin}.\n\n"
             f"Results of a search for work that already does this (numbered):\n{_listing(listed, 620)}\n\n"
             + (f"The same analysis lists these aspects of the sub-field as ALREADY SOLVED. Check the claim against them first:\n{solved_note}"
