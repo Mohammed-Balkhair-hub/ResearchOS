@@ -6,6 +6,7 @@ Run from the repository root:   .venv/bin/python -m pytest backend/tests -q
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -21,7 +22,7 @@ sys.path.insert(0, str(BACKEND / "tests"))
 _tmp = tempfile.mkdtemp(prefix="researchos-test-")
 os.environ["RESEARCHOS_DATA_DIR"] = _tmp
 
-from core import config, frontier, graph_auditor, pairing, pdf_extractor, pipeline, query_builder, study, watch  # noqa: E402
+from core import config, frontier, frontier_view, graph_auditor, pairing, pdf_extractor, pipeline, query_builder, study, watch  # noqa: E402
 from core.db import Database  # noqa: E402
 from core.llm_client import LLMClient, LLMError, _Reply, extract_json  # noqa: E402
 from core.runtime import RunContext  # noqa: E402
@@ -637,6 +638,96 @@ def test_the_same_bottleneck_listed_twice_becomes_one_gap_and_different_ones_sta
     assert asyncio.run(frontier.merge_duplicates(ctx, sub)) == 0 and llm.calls.count("frontier_merge") == asked
 
 
+def test_a_gap_reads_as_a_level_a_title_and_plain_words_and_the_scan_exports_as_one_brief(db):
+    # The level is read off the stored check and claims nothing the check did not establish.
+    def checked(**over):
+        return {"point": "p", "check": {"status": "open", "screened": 20, "note": "", "closest": [], "thin": False, **over}}
+
+    assert frontier_view.openness(checked()) == "wide_open"
+    assert frontier_view.openness(checked(closest=[{"title": "Does half of it"}])) == "close_work"
+    assert frontier_view.openness(checked(status="narrowed", closest=[{"title": "Does half of it"}])) == "partly_solved"
+    assert frontier_view.openness(checked(thin=True)) == "unverified"  # nothing found, but hardly anything was read
+    assert frontier_view.openness(checked(status="unchecked")) == "unverified"
+    assert frontier_view.openness({"point": "from a scan made before gaps were checked"}) == "unverified"
+
+    config.reset_cache()
+    config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
+    llm, sources = FakeLLM(db), FakeSources()
+    wid = db.create_workspace("t", "sparse autoencoders interpretability", "", {"max_seeds": 8, "max_nodes": 20})
+    ctx, _ = _ctx(db, llm, sources, wid, "build")
+    asyncio.run(pipeline.run_build(ctx, {"skip_audit": True, "skip_extract": True}))
+    ctx, _ = _ctx(db, llm, sources, wid, "gaps")
+    asyncio.run(pipeline.run_gaps(ctx, {}))
+
+    # The scan ends by restating each surviving gap for the reader: a title and plain words, tied to the wording they describe.
+    subs = db.subproblems(wid)
+    for s in subs:
+        assert s["about"] == "Stub: what this sub-problem is after." and not frontier_view.needs_plain(s)
+        for n, pt in enumerate(s["open"], start=1):
+            assert (pt["title"], pt["plain"], pt["plain_of"]) == (f"Stub title {n}", f"Stub: gap {n} in plain words.", pt["point"])
+            assert "level" not in pt  # computed when shown, so a rule change reaches stored scans
+    # They are written from the finished gap: after the check narrowed it, with what the check found.
+    assert "narrowed to the half that nobody has done" in llm.prompts["frontier_explain"]
+    assert "what a search for existing work found: Stub: half is done." in llm.prompts["frontier_explain"]
+    shown = frontier_view.present(db.subproblems(wid))[0]["open"]
+    assert [pt["level"] for pt in shown] == ["wide_open", "wide_open", "partly_solved", "wide_open"]
+
+    # One brief for another assistant: every sub-problem, each gap with its level and evidence, and what was ruled out.
+    full, compact = frontier_view.brief(db, wid), frontier_view.brief(db, wid, "compact")
+    md, short = full["markdown"], compact["markdown"]
+    assert (full["subproblems"], full["gaps"]) == (3, 12) and len(short) < len(md) and full["approx_tokens"] > 500
+    first = subs[0]["open"][0]
+    for needle in (
+        "# Research frontier: t", "## How to read this", "not proof that nobody has done it", "| 1 | Synthetic Sub-Problem",
+        "#### 1.1 Stub title 1 · Wide open", "**Gap, precisely:** Stub open aspect A.", "**In plain words:** Stub: gap 1 in plain words.",
+        "stated by 2 papers, each in its own words (stated limitation)", "**Nearest solved:** Stub solved aspect, offline only.",
+        "**What is still missing:** Stub: the streaming case is not covered.", "still open after a search that read",
+        "### Weaker leads", "· Partly solved", "**Before the check, the gap read:** Stub open aspect D, partially done by later work.",
+        "### Already solved", "### Checked and ruled out", "Stub open aspect C, already solved elsewhere. Done by", "## How to use this brief",
+    ):
+        assert needle in md, needle
+    assert "None" not in md and "None" not in short
+    # The short version drops the papers' own words, the per-paper notes and the key papers; the gaps and their levels stay.
+    assert f"“{first['quote']}”" in md and first["quote"] not in short and "### Key papers" in md and "### Key papers" not in short
+    assert "#### 1.1 Stub title 1 · Wide open" in short and "**Stub title 3.** Stub open aspect D, narrowed" in short
+    assert frontier_view.brief(db, db.create_workspace("empty", "nothing scanned yet", "", {})) is None
+
+    # Nothing is asked of the model again while the gaps keep their wording.
+    asked = llm.calls.count("frontier_explain")
+    ctx, events = _ctx(db, llm, sources, wid, "explain")
+    assert asyncio.run(frontier_view.explain_stored(ctx)) == {"subproblems": 0, "written": 0, "missing": 0}
+    assert llm.calls.count("frontier_explain") == asked
+
+    # A re-check rewords a gap: its summary described the earlier wording and is written again. A gap the
+    # model skips is shown in its precise wording rather than under a title that describes something else.
+    sub = subs[0]
+    sub["open"][0]["point"] = "Stub open aspect A, never summarised by the stub model."
+    db.save_subproblem(wid, sub)
+    assert asyncio.run(frontier_view.explain_stored(ctx)) == {"subproblems": 1, "written": 3, "missing": 1}
+    stored = db.subproblems(wid)[0]
+    assert not {"title", "plain", "plain_of"} & set(stored["open"][0]) and stored["open"][1]["title"] == "Stub title 2"
+    assert {"type": "gaps_updated"} in events and frontier_view.needs_plain(stored)
+    assert "#### 1.1 Stub open aspect A, never summarised by the stub model. · Wide open" in frontier_view.brief(db, wid)["markdown"]
+
+    # The model failing here costs nothing that the scan found.
+    async def down(*args, **kwargs):
+        raise LLMError("the provider is not answering")
+
+    llm.structured = down
+    before = json.dumps(stored, sort_keys=True)
+    assert asyncio.run(frontier_view.explain_all(ctx, [stored])) == 0 and json.dumps(stored, sort_keys=True) == before
+    with pytest.raises(pipeline.PipelineError, match="did not return the summaries"):
+        asyncio.run(pipeline.run_explain(ctx, {}))
+
+    # A scan from before gaps were checked or graded still shows and exports.
+    old = db.create_workspace("old", "an older scan", "", {})
+    db.replace_subproblems(old, [{"id": "s-old", "name": "Legacy Line", "definition": "A sub-problem from an early version.", "stage": "growing",
+                                  "total_papers": None, "is_frontier": True, "solved": [], "open": [{"point": "A gap nobody checked.", "paper": None}]}])
+    assert frontier_view.present(db.subproblems(old))[0]["open"][0]["level"] == "unverified"
+    legacy = frontier_view.brief(db, old)["markdown"]
+    assert "#### 1.1 A gap nobody checked. · Not verified" in legacy and "not checked against the literature" in legacy and "None" not in legacy
+
+
 def test_frontier_scan_then_a_study_from_reading_plan_to_context_pack(db):
     config.reset_cache()
     config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
@@ -1242,6 +1333,7 @@ def test_study_routes_matrix_editing_and_exports_over_http():
         ws = c.post("/api/workspaces", json={"query": "graph neural networks for molecules"}).json()
         base = f"/api/workspaces/{ws['id']}"
         assert c.get(f"{base}/frontier").json() == {"subproblems": [], "updated_at": None}
+        assert c.get(f"{base}/frontier/brief").status_code == 404  # nothing scanned, nothing to export
         assert c.post(f"{base}/studies", json={"focus": "x"}).status_code == 422
         st = c.post(f"{base}/studies", json={"focus": "Message passing fails on long-range interactions in large molecules"}).json()
         assert st["papers"] == [] and st["subproblem"] is None and not st["planned"]
@@ -1303,6 +1395,19 @@ def test_study_routes_matrix_editing_and_exports_over_http():
         assert c.patch(f"{sbase}/watch", json={"enabled": True}).json()["watch"]["due"]  # never checked: due at once
         assert c.get(base).json()["studies_due"] == 1 and c.get(f"{base}/studies").json()[0]["watch"]["enabled"]
         assert c.delete(f"{sbase}/papers/{other}").status_code == 200
+
+        # The frontier is served with each gap's level, and exports as one brief.
+        db.replace_subproblems(ws["id"], [{"id": "s1", "name": "Long-Range Interactions", "definition": "Reaching distant atoms.", "stage": "growing",
+                                           "total_papers": 120, "is_frontier": True, "solved": [], "about": "Letting far-apart atoms influence each other.",
+                                           "open": [{"point": "Message passing does not reach beyond a few bonds.", "paper": None, "support": "inferred", "title": "Reach beyond a few bonds",
+                                                     "plain": "Information stops after a few hops.", "plain_of": "Message passing does not reach beyond a few bonds.",
+                                                     "check": {"status": "open", "screened": 14, "note": "Nothing found.", "thin": False,
+                                                               "closest": [{"title": "Virtual Nodes", "year": 2026, "url": "", "overlap": "Covers small molecules."}]}}]}])
+        served = c.get(f"{base}/frontier").json()["subproblems"][0]["open"][0]
+        assert served["level"] == "close_work" and served["title"] == "Reach beyond a few bonds"
+        pack = c.get(f"{base}/frontier/brief?detail=compact").json()
+        assert (pack["subproblems"], pack["gaps"]) == (1, 1) and "**Reach beyond a few bonds.**" in pack["markdown"] and "Open, others are close" in pack["markdown"]
+        assert c.get(f"{base}/export/json").json()["frontier"][0]["open"][0]["level"] == "close_work"
 
         assert c.post(f"{base}/jobs", json={"kind": "study_plan", "options": {"study_id": "missing"}}).status_code == 200  # fails inside the job, reported on the socket
         assert c.delete(f"{sbase}/papers/{pid}").json()["papers"] == []

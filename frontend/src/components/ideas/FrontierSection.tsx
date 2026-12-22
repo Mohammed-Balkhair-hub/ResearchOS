@@ -1,17 +1,50 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { BookOpenCheck, ChevronDown, CircleCheck, CircleHelp, Layers, PenLine, Radar, RefreshCw, Scissors, SearchCheck, Sparkles, TriangleAlert } from 'lucide-react';
-import { api, type FrontierData, type OpenBasis, type PriorWork, type RuledOutPoint, type StudySummary, type Subproblem, type SubproblemPoint } from '../../api/client';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  BookOpenCheck,
+  Check,
+  ChevronDown,
+  CircleCheck,
+  CircleHelp,
+  ClipboardCopy,
+  Download,
+  Layers,
+  PackageOpen,
+  PenLine,
+  Radar,
+  RefreshCw,
+  Scissors,
+  SearchCheck,
+  Sparkles,
+  TriangleAlert,
+  Type,
+} from 'lucide-react';
+import {
+  api,
+  type FrontierBrief,
+  type FrontierData,
+  type GapLevel,
+  type OpenBasis,
+  type PriorWork,
+  type RuledOutPoint,
+  type StudySummary,
+  type Subproblem,
+  type SubproblemPoint,
+} from '../../api/client';
 import { BRAND } from '../../theme/tokens';
-import { errorMessage, relTime, truncate } from '../../lib/format';
+import { copyText, errorMessage, fmtCompact, relTime, saveTextFile, slugify, truncate } from '../../lib/format';
 import { useApp } from '../../lib/store';
-import { EmptyState, ErrorState, LoadingState, Spinner } from '../../lib/ui';
+import { EmptyState, ErrorState, InlineError, LoadingState, Popover, Spinner } from '../../lib/ui';
 import { JobCard, PriorWorkList, STAGE, StageBadge } from './shared';
 
-export type StartStudy = (body: { subproblem_id?: string; focus?: string }) => Promise<void>;
+export type StartStudy = (body: { subproblem_id?: string; focus?: string; title?: string }) => Promise<void>;
 
 /**
  * The frontier: the field split into sub-problems, each measured for maturity, with what is
  * solved and what is still open. Every open aspect can become a study.
+ *
+ * A gap is shown as three things: a short title, a plain explanation and how open it still is.
+ * The evidence behind it (who states it, the nearest solved work, what the check read) is one
+ * click away under Details, and nothing of it is dropped.
  */
 export default function FrontierSection({
   studies,
@@ -53,6 +86,7 @@ export default function FrontierSection({
   const noPapers = (workspace?.paper_count ?? 0) === 0;
   const scanning = job?.kind === 'gaps';
   const rechecking = job?.kind === 'recheck';
+  const explaining = job?.kind === 'explain';
 
   if (error && !frontier) return <ErrorState title="Could not load the frontier" message={error} onRetry={() => void load()} />;
   if (!frontier) return <LoadingState label="Loading the frontier…" />;
@@ -66,6 +100,9 @@ export default function FrontierSection({
       )}
       {rechecking && (
         <JobCard title="Re-checking gaps against the literature…" stage={job?.stage ?? ''} progress={job?.progress ?? 0} onCancel={() => void cancelJob()} />
+      )}
+      {explaining && (
+        <JobCard title="Writing each gap in plain words…" stage={job?.stage ?? ''} progress={job?.progress ?? 0} onCancel={() => void cancelJob()} />
       )}
 
       {!scanned ? (
@@ -91,23 +128,30 @@ export default function FrontierSection({
         )
       ) : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="min-w-0 flex-1 text-[13px] leading-relaxed text-ink-2">
-              {frontier.subproblems.some((sp) => sp.open.some((pt) => pt.check))
-                ? 'Each gap was put through a search for existing work, and the note under it says what that search read. The scan does not write ideas: pick a gap and study it.'
-                : 'These gaps come from an earlier version of the scan and were not checked against the literature. Scan again to have each one verified.'}
-            </p>
-            {llmReady && (
-              <button type="button" className="btn btn-outline" disabled={job !== null} onClick={() => void startJob('gaps')}>
-                {scanning ? <Spinner size={15} /> : <RefreshCw size={15} aria-hidden="true" />}
-                {scanning ? 'Scanning…' : 'Scan again'}
-              </button>
-            )}
-          </div>
           {!rechecking && !scanning && (
             <CheckHealth frontier={frontier} canRun={llmReady && job === null} onRecheck={() => void startJob('recheck')} onOpenSettings={() => setSettingsOpen(true)} />
           )}
-          <FrontierPanel frontier={frontier} studies={studies} onStartStudy={onStartStudy} starting={starting} onOpenStudy={openStudy} />
+          {!rechecking && !scanning && !explaining && llmReady && (
+            <PlainWords frontier={frontier} canRun={job === null} onWrite={() => void startJob('explain')} />
+          )}
+          <FrontierPanel
+            frontier={frontier}
+            studies={studies}
+            onStartStudy={onStartStudy}
+            starting={starting}
+            onOpenStudy={openStudy}
+            actions={
+              <>
+                <FrontierExport frontier={frontier} />
+                {llmReady && (
+                  <button type="button" className="btn btn-outline" disabled={job !== null} onClick={() => void startJob('gaps')}>
+                    {scanning ? <Spinner size={15} /> : <RefreshCw size={15} aria-hidden="true" />}
+                    {scanning ? 'Scanning…' : 'Scan again'}
+                  </button>
+                )}
+              </>
+            }
+          />
         </>
       )}
 
@@ -179,6 +223,183 @@ function CheckHealth({
   );
 }
 
+/** Scans stored before gaps had titles: offer to add them, without touching the scan. */
+function PlainWords({ frontier, canRun, onWrite }: { frontier: FrontierData; canRun: boolean; onWrite: () => void }) {
+  const points = frontier.subproblems.flatMap((sp) => sp.open);
+  const bare = points.filter((pt) => !pt.title).length;
+  if (bare === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line p-3" role="status">
+      <Type size={18} className="shrink-0 text-ink-2" aria-hidden="true" />
+      <p className="min-w-[14rem] flex-1 text-[13px] leading-relaxed text-ink-2">
+        <span className="font-semibold text-ink">
+          {bare === points.length ? 'These gaps are shown in their precise wording.' : `${bare} gap${bare === 1 ? ' is' : 's are'} shown in the precise wording only.`}
+        </span>{' '}
+        Add a short title and a plain explanation to each. This only rewrites what is shown: the scan and its checks stay as they are.
+      </p>
+      <button type="button" className="btn btn-outline shrink-0" disabled={!canRun} title={canRun ? undefined : 'Another job is running. Try again when it has finished.'} onClick={onWrite}>
+        <Type size={15} aria-hidden="true" />
+        Write plain summaries
+      </button>
+    </div>
+  );
+}
+
+const LEVEL: Record<GapLevel, { label: string; color: string; hint: string }> = {
+  wide_open: { label: 'Wide open', color: BRAND.green, hint: 'The check read enough papers and found none that does even part of this.' },
+  close_work: { label: 'Open, others are close', color: BRAND.accent, hint: 'Still open, but the check found papers that do part of it. Read those before building on this gap.' },
+  partly_solved: { label: 'Partly solved', color: '#8FA3B0', hint: 'The check found part of it done. The gap now covers only what is left.' },
+  unverified: { label: 'Not verified', color: '#8FA3B0', hint: 'The check read too few papers to say. Search for it yourself before relying on it.' },
+};
+const LEVELS: GapLevel[] = ['wide_open', 'close_work', 'partly_solved', 'unverified'];
+
+function LevelChip({ level }: { level: GapLevel }) {
+  const l = LEVEL[level];
+  const hollow = level === 'unverified';
+  return (
+    <span
+      className="badge shrink-0"
+      style={{ background: hollow ? 'transparent' : `${l.color}26`, color: 'rgb(var(--c-ink))', boxShadow: `inset 0 0 0 1px ${l.color}${hollow ? 'B3' : '80'}` }}
+      title={l.hint}
+    >
+      <span className="h-2 w-2 rounded-full" style={hollow ? { boxShadow: `inset 0 0 0 1.5px ${l.color}` } : { background: l.color }} aria-hidden="true" />
+      {l.label}
+    </span>
+  );
+}
+
+/** "Copy the frontier for another assistant": the whole scan as one Markdown brief. */
+function FrontierExport({ frontier }: { frontier: FrontierData }) {
+  const { currentId, workspace, toast } = useApp();
+  const [open, setOpen] = useState(false);
+  const [detail, setDetail] = useState<'compact' | 'full'>('full');
+  const [pack, setPack] = useState<FrontierBrief | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open || !currentId) return;
+    let cancelled = false;
+    setPack(null);
+    setError(null);
+    setCopied(false);
+    api
+      .getFrontierBrief(currentId, detail)
+      .then((p) => {
+        if (!cancelled) setPack(p);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorMessage(err, 'The brief could not be assembled.'));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, detail, currentId, frontier]);
+
+  const copy = async () => {
+    if (!pack) return;
+    if (await copyText(pack.markdown)) {
+      setCopied(true);
+      toast('success', 'Frontier copied. Paste it into your assistant.');
+      window.setTimeout(() => setCopied(false), 2000);
+    } else {
+      toast('warn', 'Copying is blocked here. Use “Download .md” instead.');
+    }
+  };
+
+  return (
+    <>
+      <button ref={btn} type="button" className="btn btn-outline" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-haspopup="dialog">
+        <PackageOpen size={15} aria-hidden="true" />
+        Export
+      </button>
+      <Popover open={open} onClose={() => setOpen(false)} anchor={btn} align="end" width={360} label="Export the frontier">
+        <div className="space-y-3 p-3.5">
+          <div>
+            <h3 className="text-sm font-semibold text-ink">Take the frontier to another assistant</h3>
+            <p className="mt-1 text-[13px] leading-relaxed text-ink-2">
+              One Markdown brief with every sub-problem, what is solved in it, each gap with its level and evidence, and what the check ruled out.
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-surface-alt p-1" role="group" aria-label="How much to include">
+            {(
+              [
+                ['compact', 'Compact', 'Gaps, levels, who states them'],
+                ['full', 'Full', 'Adds quotes and closest work'],
+              ] as ['compact' | 'full', string, string][]
+            ).map(([id, label, hint]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={detail === id}
+                title={hint}
+                className={`btn flex-col !items-start !gap-0 !py-1.5 text-left ${detail === id ? 'bg-surface text-ink shadow-card' : 'text-ink-2'}`}
+                onClick={() => setDetail(id)}
+              >
+                <span className="text-[13px] font-semibold">{label}</span>
+                <span className="text-[11px] font-normal text-ink-3">{hint}</span>
+              </button>
+            ))}
+          </div>
+          {error ? (
+            <InlineError message={error} />
+          ) : !pack ? (
+            <div className="flex items-center gap-2 text-[13px] text-ink-2" role="status">
+              <Spinner size={14} /> Assembling…
+            </div>
+          ) : (
+            <p className="text-xs text-ink-2" aria-live="polite">
+              {pack.subproblems} sub-problem{pack.subproblems === 1 ? '' : 's'} · {pack.gaps} gap{pack.gaps === 1 ? '' : 's'} · about {fmtCompact(pack.approx_tokens)} tokens
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn btn-primary flex-1" disabled={!pack} onClick={() => void copy()}>
+              {copied ? <Check size={15} aria-hidden="true" /> : <ClipboardCopy size={15} aria-hidden="true" />}
+              {copied ? 'Copied' : 'Copy to clipboard'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              disabled={!pack}
+              onClick={() => pack && void saveTextFile(`${slugify(workspace?.name ?? 'workspace')}-frontier.md`, 'text/markdown', pack.markdown)}
+            >
+              <Download size={15} aria-hidden="true" />
+              Download .md
+            </button>
+          </div>
+        </div>
+      </Popover>
+    </>
+  );
+}
+
+/** A section that stays folded until asked for: the evidence is kept, not shown by default. */
+function Fold({ label, count, initiallyOpen = false, children }: { label: string; count?: number; initiallyOpen?: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(initiallyOpen);
+  const id = useId();
+  return (
+    <div>
+      <button
+        type="button"
+        className="tap-row flex items-center gap-1.5 text-[13px] font-medium text-ink-2 hover:text-ink"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        aria-controls={id}
+      >
+        <ChevronDown size={14} className={`shrink-0 transition-transform ${open ? '' : '-rotate-90'}`} aria-hidden="true" />
+        {label}
+        {count !== undefined && <span className="font-normal text-ink-3">{count}</span>}
+      </button>
+      {open && (
+        <div id={id} className="mt-2 pl-5">
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function YearBars({ byYear, color }: { byYear: Record<string, number>; color: string }) {
   const years = Object.keys(byYear).sort().slice(-6);
   const max = Math.max(1, ...years.map((y) => byYear[y]));
@@ -203,27 +424,53 @@ function FrontierPanel({
   onStartStudy,
   starting,
   onOpenStudy,
+  actions,
 }: {
   frontier: FrontierData;
   studies: StudySummary[];
   onStartStudy: StartStudy;
   starting: string | null;
   onOpenStudy: (id: string) => void;
+  /** Export and Scan again. */
+  actions: ReactNode;
 }) {
+  const [legend, setLegend] = useState(false);
   const frontierCount = frontier.subproblems.filter((sp) => sp.is_frontier).length;
   const openCount = frontier.subproblems.reduce((n, sp) => n + sp.open.filter((pt) => supportOf(pt) === 'corroborated').length, 0);
   return (
     <section className="card overflow-hidden" aria-label="Field frontier">
-      <header className="flex items-start gap-2 px-3 py-2.5">
-        <Layers size={16} className="mt-0.5 shrink-0 text-ink-2" aria-hidden="true" />
-        <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold text-ink">Where the field is still open</h2>
-          <p className="text-xs leading-relaxed text-ink-2">
-            {frontier.subproblems.length} sub-problems measured, {frontierCount} on the frontier, {openCount} open gap{openCount === 1 ? '' : 's'}
-            {frontier.updated_at ? ` · scanned ${relTime(frontier.updated_at)}` : ''}. Open a sub-problem, pick a gap, and study it.
-          </p>
+      <header className="flex flex-wrap items-start gap-x-3 gap-y-2 px-3 py-2.5">
+        <div className="flex min-w-[14rem] flex-1 items-start gap-2">
+          <Layers size={16} className="mt-0.5 shrink-0 text-ink-2" aria-hidden="true" />
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-ink">Where the field is still open</h2>
+            <p className="text-xs leading-relaxed text-ink-2">
+              {frontier.subproblems.length} sub-problems, {frontierCount} on the frontier, {openCount} open gap{openCount === 1 ? '' : 's'}
+              {frontier.updated_at ? ` · scanned ${relTime(frontier.updated_at)}` : ''}
+              {' · '}
+              <button type="button" className="text-link hover:underline" onClick={() => setLegend((v) => !v)} aria-expanded={legend}>
+                {legend ? 'Hide the levels' : 'What the levels mean'}
+              </button>
+            </p>
+          </div>
         </div>
+        <div className="flex shrink-0 flex-wrap gap-2">{actions}</div>
       </header>
+      {legend && (
+        <dl className="grid gap-x-4 gap-y-2 border-t border-line px-3 py-2.5 sm:grid-cols-2">
+          {LEVELS.map((level) => (
+            <div key={level} className="flex items-start gap-2">
+              <dt className="shrink-0">
+                <LevelChip level={level} />
+              </dt>
+              <dd className="text-xs leading-relaxed text-ink-2">{LEVEL[level].hint}</dd>
+            </div>
+          ))}
+          <p className="text-xs leading-relaxed text-ink-3 sm:col-span-2">
+            The level is read off the search each gap was put through. “Open” means not found in that search, not proof that nobody has done it.
+          </p>
+        </dl>
+      )}
       <ul className="border-t border-line">
         {frontier.subproblems.map((sp, i) => (
           <SubproblemRow key={sp.id} sub={sp} initiallyOpen={i === 0} studies={studies} onStartStudy={onStartStudy} starting={starting} onOpenStudy={onOpenStudy} />
@@ -260,36 +507,21 @@ function SubproblemRow({
   const wholeStudy = studyFor(null);
   const busy = starting !== null;
   const shared = sub.open.filter((pt) => supportOf(pt) === 'corroborated');
-  const specific = sub.open.filter((pt) => supportOf(pt) === 'single');
-  const inferred = sub.open.filter((pt) => supportOf(pt) === 'inferred');
-  const graded = sub.open.some((pt) => pt.support);
+  const leads = sub.open.filter((pt) => supportOf(pt) !== 'corroborated');
   const gapItem = (pt: SubproblemPoint, i: number) => {
-    const existing = studyFor(pt);
     const key = `${sub.id}:${pt.point}`;
     return (
-      <li key={i} className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg border border-line p-2.5">
-        <div className="min-w-[12rem] flex-1">
-          <p className="text-[13px] leading-snug text-ink">{pt.point}</p>
-          <PointEvidence point={pt} onOpenPaper={openPaper} />
-        </div>
-        {existing ? (
-          <button type="button" className="btn btn-outline shrink-0" onClick={() => onOpenStudy(existing.id)}>
-            <BookOpenCheck size={15} aria-hidden="true" />
-            Open study
-          </button>
-        ) : (
-          <button
-            type="button"
-            className={`btn shrink-0 ${supportOf(pt) === 'corroborated' ? 'btn-accent' : 'btn-outline'}`}
-            disabled={busy}
-            title={job ? 'The study is created now; its reading plan starts when the running job finishes.' : undefined}
-            onClick={() => void onStartStudy({ subproblem_id: sub.id, focus: pt.point })}
-          >
-            {starting === key ? <Spinner size={15} /> : <BookOpenCheck size={15} aria-hidden="true" />}
-            Study this gap
-          </button>
-        )}
-      </li>
+      <GapRow
+        key={`${i}:${pt.point}`}
+        point={pt}
+        study={studyFor(pt)}
+        busy={busy}
+        starting={starting === key}
+        waiting={job !== null}
+        onStudy={() => void onStartStudy({ subproblem_id: sub.id, focus: pt.point, title: pt.title })}
+        onOpenStudy={onOpenStudy}
+        onOpenPaper={openPaper}
+      />
     );
   };
 
@@ -312,11 +544,10 @@ function SubproblemRow({
             )}
           </span>
           <span className="mt-0.5 block text-xs text-ink-2">
-            {size}
+            {`${shared.length} open gap${shared.length === 1 ? '' : 's'}`}
+            {leads.length > 0 && ` · ${leads.length} weaker lead${leads.length === 1 ? '' : 's'}`}
+            {` · ${size}`}
             {sub.growth !== null && ` · ×${sub.growth >= 10 ? Math.round(sub.growth) : sub.growth.toFixed(1)} in two years`}
-            {` · ${shared.length} open gap${shared.length === 1 ? '' : 's'}`}
-            {specific.length > 0 && ` · ${specific.length} from one paper`}
-            {inferred.length > 0 && ` · ${inferred.length} inferred`}
           </span>
         </span>
         <span className="hidden shrink-0 sm:block">
@@ -326,89 +557,66 @@ function SubproblemRow({
       </button>
 
       {open && (
-        <div className="space-y-4 px-3 pb-4 pl-9">
+        <div className="space-y-3 px-3 pb-4 pl-9">
           <div className="space-y-1.5">
-            <p className="text-[13px] leading-relaxed text-ink-2">{sub.definition}</p>
+            <p className="text-[13px] leading-relaxed text-ink-2">{sub.about || sub.definition}</p>
             {sub.summary && <p className="text-[13px] leading-relaxed text-ink">{sub.summary}</p>}
+          </div>
+
+          {shared.length > 0 ? (
+            <ul className="space-y-2" aria-label="Open gaps">
+              {shared.map(gapItem)}
+            </ul>
+          ) : (
             <p className="text-xs text-ink-3">
-              Measured from papers matching <code className="rounded bg-surface-alt px-1 py-0.5 text-ink-2">{sub.core_query}</code>
-              {sub.surveys > 0 && ` · ${sub.surveys} survey or benchmark paper${sub.surveys === 1 ? '' : 's'} among the top results`}
-              {sub.crowded && ' · many near-identical variants'}
-              {sub.evidence && ` · judged from ${sub.evidence.papers} papers, ${sub.evidence.fulltext} read in full`}
+              {leads.length > 0 ? 'No gap here is stated by more than one paper. See the weaker leads.' : 'No open aspect was identified in this sub-problem.'}
             </p>
-          </div>
+          )}
 
-          <div>
-            <div className="section-title mb-1.5 flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full" style={{ background: BRAND.accent }} aria-hidden="true" />
-              Open gaps
-            </div>
-            {graded && shared.length > 0 && (
-              <p className="mb-1.5 text-xs leading-relaxed text-ink-3">Stated by two or more papers, each in its own words.</p>
+          <div className="space-y-2">
+            {leads.length > 0 && (
+              <Fold label="Weaker leads" count={leads.length} initiallyOpen={shared.length === 0}>
+                <p className="mb-2 text-xs leading-relaxed text-ink-3">
+                  Stated by one paper, or by none. A lead to look into, not yet a gap of the field: other approaches may not share it, and not finding
+                  something in {sub.evidence?.papers ?? 'a few'} papers is not proof that nobody has done it.
+                </p>
+                <ul className="space-y-2">{leads.map(gapItem)}</ul>
+              </Fold>
             )}
-            {shared.length === 0 ? (
-              <p className="text-xs text-ink-3">
-                {sub.open.length > 0 ? 'No gap here is stated by more than one paper. See the weaker leads below.' : 'No open aspect was identified in this sub-problem.'}
-              </p>
-            ) : (
-              <ul className="space-y-2">{shared.map(gapItem)}</ul>
+            {sub.solved.length > 0 && (
+              <Fold label="Already solved" count={sub.solved.length}>
+                <ul className="space-y-1.5">
+                  {sub.solved.map((pt, i) => (
+                    <li key={i} className="text-[13px] leading-snug text-ink">
+                      {pt.point}
+                      <PointSource point={pt} onOpenPaper={openPaper} />
+                    </li>
+                  ))}
+                </ul>
+              </Fold>
             )}
-          </div>
-
-          {specific.length > 0 && (
-            <div>
-              <div className="section-title mb-1 flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-ink-3" aria-hidden="true" />
-                Stated by one paper
+            {(sub.ruled_out?.length ?? 0) > 0 && (
+              <Fold label="Ruled out by the check" count={sub.ruled_out?.length}>
+                <RuledOut items={sub.ruled_out ?? []} onOpenPaper={openPaper} />
+              </Fold>
+            )}
+            {sub.key_papers.length > 0 && (
+              <Fold label="Key papers" count={Math.min(4, sub.key_papers.length)}>
+                <PriorWorkList items={sub.key_papers.slice(0, 4)} />
+              </Fold>
+            )}
+            <Fold label="How this was measured">
+              <div className="space-y-1 text-xs leading-relaxed text-ink-2">
+                {sub.about && <p>{sub.definition}</p>}
+                <p>
+                  Size and growth are counted from papers matching <code className="rounded bg-surface-alt px-1 py-0.5 text-ink-2">{sub.core_query}</code>
+                  {sub.surveys > 0 && ` · ${sub.surveys} survey or benchmark paper${sub.surveys === 1 ? '' : 's'} among the top results`}
+                  {sub.crowded && ' · many near-identical variants'}
+                  {sub.evidence && ` · gaps judged from ${sub.evidence.papers} papers, ${sub.evidence.fulltext} read in full`}
+                </p>
               </div>
-              <p className="mb-1.5 text-xs leading-relaxed text-ink-3">
-                One paper says this, often about its own method or application. Other approaches may not share it, so it is a lead, not yet a gap of the field.
-              </p>
-              <ul className="space-y-2">{specific.map(gapItem)}</ul>
-            </div>
-          )}
-
-          {inferred.length > 0 && (
-            <div>
-              <div className="section-title mb-1 flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full border border-ink-3" aria-hidden="true" />
-                Inferred: no paper states these
-              </div>
-              <p className="mb-1.5 text-xs leading-relaxed text-ink-3">
-                The analysis did not find these in the {sub.evidence?.papers ?? 'few'} papers it read for this sub-problem. Not finding something in a sample is
-                not proof that nobody has done it.
-              </p>
-              <ul className="space-y-2">{inferred.map(gapItem)}</ul>
-            </div>
-          )}
-
-          <div>
-            <div className="section-title mb-1.5 flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full" style={{ background: BRAND.green }} aria-hidden="true" />
-              Already solved
-            </div>
-            {sub.solved.length === 0 ? (
-              <p className="text-xs text-ink-3">Nothing was identified as convincingly solved.</p>
-            ) : (
-              <ul className="space-y-1.5">
-                {sub.solved.map((pt, i) => (
-                  <li key={i} className="text-[13px] leading-snug text-ink">
-                    {pt.point}
-                    <PointSource point={pt} onOpenPaper={openPaper} />
-                  </li>
-                ))}
-              </ul>
-            )}
+            </Fold>
           </div>
-
-          {(sub.ruled_out?.length ?? 0) > 0 && <RuledOut items={sub.ruled_out ?? []} onOpenPaper={openPaper} />}
-
-          {sub.key_papers.length > 0 && (
-            <div>
-              <div className="section-title mb-1.5">Key papers</div>
-              <PriorWorkList items={sub.key_papers.slice(0, 4)} />
-            </div>
-          )}
 
           <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
             {wholeStudy ? (
@@ -424,6 +632,97 @@ function SubproblemRow({
             )}
             <span className="text-xs text-ink-3">Covers the whole sub-problem rather than one gap.</span>
           </div>
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** What the gap rests on and what the check found, in a few words. The full trail is under Details. */
+function gapFacts(pt: SubproblemPoint): string {
+  const support = supportOf(pt);
+  const facts = [support === 'corroborated' ? `${1 + (pt.also_in?.length ?? 0)} papers state it` : support === 'single' ? '1 paper states it' : 'No paper states it'];
+  const check = pt.check;
+  if (!check || check.status === 'unchecked') {
+    facts.push('not checked against the literature');
+  } else {
+    facts.push(`${check.screened} paper${check.screened === 1 ? '' : 's'} searched`);
+    const near = check.closest.length;
+    if (check.status === 'narrowed') facts.push('narrowed by the check');
+    else if (near > 0) facts.push(`${near} come${near === 1 ? 's' : ''} close`);
+    else if (!check.thin) facts.push('none come close');
+    if (check.thin) facts.push('weak check');
+  }
+  return facts.join(' · ');
+}
+
+/** One gap: how open it is, a title, plain words, and the two things to do with it. */
+function GapRow({
+  point,
+  study,
+  busy,
+  starting,
+  waiting,
+  onStudy,
+  onOpenStudy,
+  onOpenPaper,
+}: {
+  point: SubproblemPoint;
+  study: StudySummary | undefined;
+  busy: boolean;
+  starting: boolean;
+  waiting: boolean;
+  onStudy: () => void;
+  onOpenStudy: (id: string) => void;
+  onOpenPaper: (id: string | null) => void;
+}) {
+  const [details, setDetails] = useState(false);
+  const id = useId();
+  const strong = supportOf(point) === 'corroborated';
+  return (
+    <li className="rounded-lg border border-line p-3">
+      <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
+        <div className="min-w-[14rem] flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <LevelChip level={point.level ?? 'unverified'} />
+            {point.title && <h3 className="text-sm font-semibold leading-snug text-ink">{point.title}</h3>}
+          </div>
+          <p className={`mt-1 text-[13px] ${point.title ? 'leading-relaxed text-ink-2' : 'leading-snug text-ink'}`}>{point.title ? point.plain : point.point}</p>
+          <p className="mt-1 text-xs text-ink-3">{gapFacts(point)}</p>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <button type="button" className="btn btn-ghost" onClick={() => setDetails((v) => !v)} aria-expanded={details} aria-controls={id}>
+            <ChevronDown size={15} className={`transition-transform ${details ? 'rotate-180' : ''}`} aria-hidden="true" />
+            Details
+          </button>
+          {study ? (
+            <button type="button" className="btn btn-outline" onClick={() => onOpenStudy(study.id)}>
+              <BookOpenCheck size={15} aria-hidden="true" />
+              Open study
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`btn ${strong ? 'btn-accent' : 'btn-outline'}`}
+              disabled={busy}
+              title={waiting ? 'The study is created now; its reading plan starts when the running job finishes.' : undefined}
+              onClick={onStudy}
+            >
+              {starting ? <Spinner size={15} /> : <BookOpenCheck size={15} aria-hidden="true" />}
+              Study this gap
+            </button>
+          )}
+        </div>
+      </div>
+      {details && (
+        <div id={id} className="mt-3 border-t border-line pt-3">
+          {point.title && (
+            <p className="text-[13px] leading-snug text-ink">
+              <span className="section-title mb-0.5 block">The gap, precisely</span>
+              {point.point}
+            </p>
+          )}
+          <PointEvidence point={point} onOpenPaper={onOpenPaper} />
         </div>
       )}
     </li>
@@ -582,30 +881,21 @@ function PointEvidence({ point, onOpenPaper }: { point: SubproblemPoint; onOpenP
 
 /** Points the check removed: they looked open, and a paper already does them. Kept so the reader can see why. */
 function RuledOut({ items, onOpenPaper }: { items: RuledOutPoint[]; onOpenPaper: (id: string | null) => void }) {
-  const [open, setOpen] = useState(false);
   return (
-    <div>
-      <button type="button" className="section-title flex items-center gap-1.5 hover:text-ink" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-        <ChevronDown size={13} className={`transition-transform ${open ? '' : '-rotate-90'}`} aria-hidden="true" />
-        Ruled out by the check ({items.length})
-      </button>
-      {open && (
-        <ul className="mt-1.5 space-y-2">
-          {items.map((pt, i) => (
-            <li key={i} className="text-xs leading-relaxed text-ink-2">
-              <span className="text-[13px] text-ink-2 line-through decoration-ink-3">{pt.point}</span>
-              <span className="mt-0.5 flex gap-1.5">
-                <span className="shrink-0 text-ink-3">Already done by</span>
-                <span className="min-w-0">
-                  <PaperLink paper={pt.solved_by} onOpenPaper={onOpenPaper} />
-                  {(pt.solved_by.overlap || pt.note) && <span className="block">{pt.solved_by.overlap || pt.note}</span>}
-                </span>
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <ul className="space-y-2">
+      {items.map((pt, i) => (
+        <li key={i} className="text-xs leading-relaxed text-ink-2">
+          <span className="text-[13px] text-ink-2 line-through decoration-ink-3">{pt.point}</span>
+          <span className="mt-0.5 flex gap-1.5">
+            <span className="shrink-0 text-ink-3">Already done by</span>
+            <span className="min-w-0">
+              <PaperLink paper={pt.solved_by} onOpenPaper={onOpenPaper} />
+              {(pt.solved_by.overlap || pt.note) && <span className="block">{pt.solved_by.overlap || pt.note}</span>}
+            </span>
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

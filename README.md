@@ -27,7 +27,7 @@ A local-first research operating system: it maps the literature of a research di
 | **Comparison matrix** | PDFs are parsed and read into a table: problem, method, datasets, metrics, results, limitations. Add your own question as a column and it is answered for every paper. |
 | **Citation audit** | Finds the sentence in which one paper cites another and classifies the stance: supporting, critiquing, extending or mentioning. |
 | **Grounded chat** | Questions answered from the papers you select, with numbered citations back to the exact passage and KaTeX-rendered mathematics. |
-| **Frontier scan** | Splits the field into sub-problems, measures how settled each one is from its own literature, and lists what is solved and what is still open in each. |
+| **Frontier scan** | Splits the field into sub-problems, measures how settled each one is from its own literature, and lists what is solved and what is still open in each. Each gap reads as a title, a plain explanation and a level of openness, with its evidence one click away; the whole scan exports as one brief. |
 | **Study a gap** | Pick an open aspect and get a study workspace: an adaptive reading plan, an editable matrix of those papers, a tutor that explains each paper from its full text, and notes kept together. |
 | **Hand-off** | One button collects the gap, the sub-field's state, the reading list, per-paper facts and your notes into a Markdown brief for any other assistant. |
 | **Stress-test an idea** | A hostile reviewer hunts for prior work, then lists fatal flaws, weaknesses with fixes, hard questions and the cheapest experiment that could kill the idea. |
@@ -112,6 +112,15 @@ A broad map only shows what its seed search surfaced, and an abstract mostly say
 7. **Mark the frontier**: young, accelerating sub-problems whose open aspects survived. Saturated ones are never marked while anything else qualifies. The frontier's key papers are merged into the map.
 
 The scan stops there on purpose. It does not write research ideas: models at this price point produce plausible-sounding ones that do not survive contact with the literature. Its output is the list of open aspects, and each one can become a study.
+
+### Reading the scan
+
+A gap has to rest on its evidence, and the evidence is too much to take in at a glance. So the screen shows the conclusion and keeps the trail one click away ([`frontier_view.py`](backend/core/frontier_view.py)):
+
+- **Three things per gap.** A short title, one or two plain sentences written for someone new to the field, and how open the gap still is. **Details** opens what was always there: the precise statement, who states it and in which words, the nearest solved work and what separates the two, what the check read and the closest papers.
+- **Four levels**, read off the check the scan already stores, so they need no further judgement: *wide open* (the check read enough papers and none does even part of it), *open, others are close* (papers do part of it; read those first), *partly solved* (the check narrowed the gap to what is left) and *not verified* (the check read too few papers to say).
+- **Plain words are written last.** One model call per sub-problem restates the finished gaps and is told to add nothing to them. The scan never reads the result back, a gap the model skips is shown in its precise wording, and a summary is dropped when a re-check rewords its gap. *Write plain summaries* adds them to a stored scan without running any part of it again.
+- **Export.** *Export* on the Frontier screen assembles every sub-problem, what is solved in it, each gap with its level and evidence, and what the check ruled out into one Markdown brief for another assistant, compact or full. It says how the gaps were found and that "open" means "not found in that search".
 
 ### Studying a gap
 
@@ -202,7 +211,7 @@ Both bundle the Python backend and the built frontend with PyInstaller; [`packag
 .venv/bin/python -m pytest backend/tests -q
 ```
 
-The suite is offline: no network, no API keys. It covers identifier cleaning and deduplication, query interpretation, PageRank, citation-sentence extraction, chunking and full-text search, settings masking, structured-output retry with caching and billing, the budget guard, a full build → update → update cycle that proves repeat runs make no paid calls, the frontier scan, a study from reading plan to context brief, the gap watch and the decisions on its findings, device pairing, and the HTTP access guard. `test_providers.py` points the real Gemini, OpenAI and Anthropic SDKs at a local mock of each vendor's API.
+The suite is offline: no network, no API keys. It covers identifier cleaning and deduplication, query interpretation, PageRank, citation-sentence extraction, chunking and full-text search, settings masking, structured-output retry with caching and billing, the budget guard, a full build → update → update cycle that proves repeat runs make no paid calls, the frontier scan, the levels, plain summaries and export of its gaps, a study from reading plan to context brief, the gap watch and the decisions on its findings, device pairing, and the HTTP access guard. `test_providers.py` points the real Gemini, OpenAI and Anthropic SDKs at a local mock of each vendor's API.
 
 ## Repository layout
 
@@ -220,11 +229,12 @@ backend/
     pdf_extractor.py      PDF download, Markdown, chunking, matrix extraction
     pdf_worker.py         parses one PDF in a child process, so a slow PDF cannot block the app
     frontier.py           sub-problems, maturity, open aspects grounded in full text and checked by search
+    frontier_view.py      what a reader sees of a scan: each gap's level, title and plain words, and the export brief
     study.py              reading plans, note drafts, context brief and notebook export
     watch.py              per-study check for new work on its gap, the findings list, the gap's status
     synthesis_agents.py   grounded chat and tutor, adversarial critique, live prior-work search
     pairing.py            one-time codes and per-device tokens for iPad access
-    pipeline.py           build / update / extract / audit / gaps / recheck / critique / study jobs, Delta Impact report
+    pipeline.py           build / update / extract / audit / gaps / recheck / explain / critique / study jobs, Delta Impact report
   tests/
 frontend/
   src/api/client.ts       typed REST + WebSocket + SSE client (the frontend/backend contract)

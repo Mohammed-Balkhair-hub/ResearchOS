@@ -32,7 +32,7 @@ BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from core import config, graph_auditor, pairing, pdf_extractor, pipeline, study, synthesis_agents, watch  # noqa: E402
+from core import config, frontier_view, graph_auditor, pairing, pdf_extractor, pipeline, study, synthesis_agents, watch  # noqa: E402
 from core.db import Database, new_id, now_iso  # noqa: E402
 from core.discovery import Sources, SourceUnavailable  # noqa: E402
 from core.llm_client import LLMClient, LLMError  # noqa: E402
@@ -792,7 +792,15 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
     @app.get("/api/workspaces/{wid}/frontier")
     async def get_frontier(wid: str) -> dict:
         ws_or_404(wid)
-        return {"subproblems": db().subproblems(wid), "updated_at": db().subproblems_updated_at(wid)}
+        return {"subproblems": frontier_view.present(db().subproblems(wid)), "updated_at": db().subproblems_updated_at(wid)}
+
+    @app.get("/api/workspaces/{wid}/frontier/brief")
+    async def frontier_brief(wid: str, detail: str = "full") -> dict:
+        ws_or_404(wid)
+        pack = frontier_view.brief(db(), wid, "compact" if detail == "compact" else "full")
+        if pack is None:
+            raise HTTPException(404, "There is no scan to export yet. Scan the frontier first.")
+        return pack
 
     def study_or_404(wid: str, sid: str) -> dict:
         out = study.study_out(db(), wid, sid)
@@ -969,7 +977,7 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
                 headers={"Content-Disposition": f'attachment; filename="{slug}.bib"'},
             )
         if fmt == "json":
-            payload = {"workspace": workspace_out(wid), "graph": await get_graph(wid), "matrix": matrix_out(wid), "frontier": db().subproblems(wid),
+            payload = {"workspace": workspace_out(wid), "graph": await get_graph(wid), "matrix": matrix_out(wid), "frontier": frontier_view.present(db().subproblems(wid)),
                        "studies": [study.study_out(db(), wid, row["id"]) for row in db().list_studies(wid)]}
             return JSONResponse(payload, headers={"Content-Disposition": f'attachment; filename="{slug}.json"'})
         raise HTTPException(404, "Unknown export format.")

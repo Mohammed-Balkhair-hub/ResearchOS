@@ -18,8 +18,9 @@ export type Tier = 'lite' | 'reader' | 'workhorse' | 'reasoning';
 export type Stance = 'supporting' | 'contrasting' | 'extending' | 'mentioning';
 export type PaperRole = 'seed' | 'neighbor' | 'manual';
 export type PdfStatus = 'none' | 'parsed' | 'failed' | 'unavailable';
-/** 'gaps' is the frontier scan (sub-problems and their open aspects); 'recheck' runs only its checks again. */
-export type JobKind = 'build' | 'update' | 'extract' | 'audit' | 'gaps' | 'recheck' | 'critique' | 'study_plan' | 'study_notes' | 'study_watch';
+/** 'gaps' is the frontier scan (sub-problems and their open aspects); 'recheck' runs only its checks again;
+ *  'explain' only writes the gaps' titles and plain summaries. */
+export type JobKind = 'build' | 'update' | 'extract' | 'audit' | 'gaps' | 'recheck' | 'explain' | 'critique' | 'study_plan' | 'study_notes' | 'study_watch';
 export type JobStatus = 'running' | 'done' | 'error' | 'cancelled';
 
 export interface TierModels {
@@ -358,8 +359,20 @@ export interface PointCheck {
   thin?: boolean;
 }
 
+/** How open a gap still is, read off its check. wide_open: the check found nothing that does even part of it ·
+ *  close_work: still open, but papers do part of it · partly_solved: the check narrowed it to what is left ·
+ *  unverified: the check read too little to say, or never ran. */
+export type GapLevel = 'wide_open' | 'close_work' | 'partly_solved' | 'unverified';
+
 export interface SubproblemPoint {
+  /** The gap, stated precisely. This is the wording a study is started on. */
   point: string;
+  /** Present on open points. */
+  level?: GapLevel;
+  /** A few words naming what is missing, and one or two plain sentences for a reader new to the field.
+   *  Absent until the scan's last step (or the 'explain' job) has written them. */
+  title?: string;
+  plain?: string;
   /** The paper the point rests on; null when it rests on the whole set. */
   paper: PriorWork | null;
   // The fields below are absent on scans made before gaps were grounded and checked (0.2.1 and earlier).
@@ -422,6 +435,8 @@ export interface Subproblem {
   growth: number | null;
   surveys: number;
   crowded: boolean;
+  /** One plain sentence on what the sub-problem is after; written with the gaps' plain summaries. */
+  about?: string;
   summary: string;
   solved: SubproblemPoint[];
   /** Open points that survived the check. */
@@ -439,6 +454,14 @@ export interface Subproblem {
 export interface FrontierData {
   subproblems: Subproblem[];
   updated_at: string | null;
+}
+
+/** The whole scan as one Markdown brief for another assistant. */
+export interface FrontierBrief {
+  markdown: string;
+  approx_tokens: number;
+  subproblems: number;
+  gaps: number;
 }
 
 // ───────────────────────────── Studies ─────────────────────────────
@@ -891,6 +914,8 @@ export const api = {
   // Frontier
   /** Sub-problems of the field with maturity estimates and open aspects, from the last frontier scan. */
   getFrontier: (id: string) => get<FrontierData>(`/workspaces/${id}/frontier`),
+  /** 'compact' keeps the gaps, their levels and who states them; 'full' adds the papers' own words, the closest work and key papers. */
+  getFrontierBrief: (id: string, detail: 'compact' | 'full' = 'full') => get<FrontierBrief>(`/workspaces/${id}/frontier/brief?detail=${detail}`),
 
   // Studies
   listStudies: (id: string) => get<StudySummary[]>(`/workspaces/${id}/studies`),

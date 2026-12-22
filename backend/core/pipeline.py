@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from . import discovery, frontier, graph_auditor, pdf_extractor, study, synthesis_agents, watch
+from . import discovery, frontier, frontier_view, graph_auditor, pdf_extractor, study, synthesis_agents, watch
 from .db import now_iso
 from .llm_client import LLMError
 from .runtime import RunContext
@@ -335,6 +335,20 @@ async def run_recheck(ctx: RunContext, options: dict) -> None:
         ctx.log(f"{carried} of these results concern a gap you are studying; see What's new in that study.")
 
 
+async def run_explain(ctx: RunContext, options: dict) -> None:
+    """Give the gaps of a stored scan a short title and a plain explanation. The scan itself is not touched."""
+    if not ctx.llm.ready():
+        raise PipelineError("Writing plain summaries needs an LLM API key. Add one in Settings.")
+    stats = await frontier_view.explain_stored(ctx)
+    if stats["missing"] and not stats["written"]:
+        raise PipelineError("The model did not return the summaries. Nothing was changed; try again.")
+    ctx.log(
+        f"Plain summaries written for {stats['written']} gap{'s' if stats['written'] != 1 else ''}."
+        + (f" {stats['missing']} could not be written and keep their precise wording." if stats["missing"] else ""),
+        "warn" if stats["missing"] else "success",
+    )
+
+
 async def run_study_plan(ctx: RunContext, options: dict) -> None:
     study_id = options.get("study_id") or ""
     if not ctx.db.get_study(ctx.wid, study_id):
@@ -391,6 +405,7 @@ HANDLERS = {
     "audit": run_audit,
     "gaps": run_gaps,
     "recheck": run_recheck,
+    "explain": run_explain,
     "critique": run_critique,
     "study_plan": run_study_plan,
     "study_notes": run_study_notes,

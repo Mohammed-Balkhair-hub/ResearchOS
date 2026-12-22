@@ -19,6 +19,9 @@ This module therefore goes deeper, one sub-problem at a time:
   7. Select       the frontier: sub-problems that are young, still accelerating and have open
                   aspects that survived. Their key papers are merged into the map.
 
+Last, each surviving point gets a short title and a plain explanation for the reader
+(frontier_view.py). That step only restates finished points; nothing above depends on it.
+
 The scan stops there on purpose. It does not write research ideas: its output is the set of open
 aspects, each of which the reader can turn into a study (see study.py) and master before deciding
 what to do about it.
@@ -31,7 +34,7 @@ import math
 import re
 from datetime import date, timedelta
 
-from . import config, graph_auditor, pdf_extractor, query_builder
+from . import config, frontier_view, graph_auditor, pdf_extractor, query_builder
 from .db import Database, new_id, now_iso
 from .discovery import SourceUnavailable
 from .llm_client import BudgetExceeded, LLMError
@@ -880,7 +883,9 @@ async def recheck(ctx: RunContext, everything: bool = False) -> dict:
             if selected(pt):
                 pt.setdefault("basis", "unexplored")
                 pt["check"] = {"status": "unchecked", "screened": 0, "note": "", "closest": [], "thin": False}
-    stats = await verify(ctx, subs, pools, selected, progress=(0.04, 0.96))
+    stats = await verify(ctx, subs, pools, selected, progress=(0.04, 0.9))
+    ctx.progress("Writing each gap in plain words", 0.93)
+    await frontier_view.explain_all(ctx, subs)  # only where a check changed a gap's wording, or none was written yet
     for s in subs:
         s["rechecked_at"] = now_iso()
         db.save_subproblem(wid, s)
@@ -956,6 +961,8 @@ async def run(ctx: RunContext) -> dict:
     for s in frontier:
         s["is_frontier"] = True
     stats["frontier"] = len(frontier)
+    ctx.progress("Writing each gap in plain words", 0.86)
+    await frontier_view.explain_all(ctx, subs)
     db.replace_subproblems(wid, subs)
     ctx.emit({"type": "gaps_updated"})
     for s in subs:

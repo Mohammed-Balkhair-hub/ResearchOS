@@ -133,6 +133,10 @@ class FakeLLM(LLMClient):
                 return {"verdict": "partially_addressed", "solver_n": 0, "findings": [{"n": nums[0], "relation": "partial", "note": "Stub: covers half."}],
                         "residual": "Stub open aspect D, narrowed to the half that nobody has done.", "note": "Stub: half is done.", "followup_query": ""}
             return {"verdict": "open", "solver_n": 0, "findings": [], "residual": "", "note": "Stub: nothing found does this.", "followup_query": ""}
+        if schema == "LLMPlainFrontier":
+            # One listed gap gets no summary, as a real model sometimes skips one: the gap must still be shown.
+            return {"about": "Stub: what this sub-problem is after.",
+                    "gaps": [{"n": n, "title": f"Stub title {n}.", "plain": f"Stub: gap {n} in plain words."} for n in nums if "never summarised" not in prompt or n != 1]}
         if schema == "LLMReadingPlan":
             # A deliberately uneven plan: the size follows the candidates, not a fixed number.
             stages = ["foundations", "core", "core", "frontier", "frontier", "evaluation", "context"]

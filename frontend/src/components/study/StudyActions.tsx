@@ -1,42 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookText, Check, ClipboardCopy, Download, FileDown, MoreHorizontal, PackageOpen, Trash2 } from 'lucide-react';
 import { api, type ContextPack, type Study } from '../../api/client';
-import { errorMessage, fmtCompact, saveTextFile, slugify } from '../../lib/format';
+import { copyText, errorMessage, fmtCompact, saveTextFile, slugify } from '../../lib/format';
 import { useApp } from '../../lib/store';
 import { InlineError, MenuItem, Popover, Spinner } from '../../lib/ui';
 
 type Detail = 'compact' | 'full';
-
-/** Clipboard write that also works where `navigator.clipboard` is unavailable (plain-http LAN pages, some WKWebViews). */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    /* fall through to the selection-based copy */
-  }
-  const area = document.createElement('textarea');
-  area.value = text;
-  area.setAttribute('readonly', '');
-  area.style.position = 'fixed';
-  area.style.top = '0';
-  area.style.left = '0';
-  area.style.opacity = '0';
-  document.body.appendChild(area);
-  area.focus();
-  area.select();
-  area.setSelectionRange(0, text.length);
-  let ok = false;
-  try {
-    ok = document.execCommand('copy');
-  } catch {
-    ok = false;
-  }
-  area.remove();
-  return ok;
-}
 
 /**
  * "Copy context for another assistant": everything known about the gap as one Markdown brief,

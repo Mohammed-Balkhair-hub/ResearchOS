@@ -8,6 +8,23 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ### Added
 
+- **Gaps you can scan.** Each gap on the Frontier screen now shows three things: a short title,
+  one or two plain sentences for a reader new to the field, and how open it still is. The
+  evidence (who states it and in which words, the nearest solved work, what the check read, the
+  closest papers) is one click away under **Details**, unchanged. Weaker leads, the solved list,
+  ruled-out gaps and key papers fold to one line each.
+- **How open a gap still is**, in four levels read off the check the scan already stores:
+  *wide open* (nothing found does even part of it), *open, others are close* (papers do part of
+  it), *partly solved* (the check narrowed it to what is left) and *not verified* (too few
+  papers were read to say).
+- **Plain summaries are written last and feed nothing.** After a scan or a re-check, one call
+  per sub-problem restates the finished gaps; the scan never reads them back. *Write plain
+  summaries* adds them to a scan you already have without running any part of it again. A study
+  started from a gap takes the gap's title.
+- **Export the frontier.** One Markdown brief for another assistant: every sub-problem with its
+  stage and size, what is solved in it, each gap with its level, evidence and closest work, and
+  what the check ruled out, in a compact and a full version. The JSON export carries the levels.
+
 - **A study watches its gap.** Each study has a status line (still open, narrowed or addressed;
   who states the gap; when it was last checked) and an **Updates** tab. *Check now* searches the
   gap's own queries for papers published since the last check and reads each new abstract

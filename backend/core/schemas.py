@@ -18,7 +18,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 Stance = Literal["supporting", "contrasting", "extending", "mentioning"]
-JobKind = Literal["build", "update", "extract", "audit", "gaps", "recheck", "critique", "study_plan", "study_notes", "study_watch"]
+JobKind = Literal["build", "update", "extract", "audit", "gaps", "recheck", "critique", "study_plan", "study_notes", "study_watch", "explain"]
 
 
 # ───────────────────────────── Paper record ─────────────────────────────
@@ -499,6 +499,19 @@ class LLMPointCheck(BaseModel):
     def _known_verdict(cls, v: object) -> str:
         v = str(v or "").strip().lower().replace(" ", "_").replace("-", "_")
         return "addressed" if v in ("addressed", "solved") else "partially_addressed" if v.startswith("partial") else "open"
+
+
+class LLMPlainGap(BaseModel):
+    n: int = Field(description="Number of the listed open problem")
+    title: str = Field(description="What is missing, as a phrase of 3 to 8 words")
+    plain: str = Field(description="One or two short sentences a newcomer to the field can follow: what works today, what does not, and when it breaks")
+
+
+class LLMPlainFrontier(BaseModel):
+    """A sub-problem's open problems restated for a reader who is new to the field. Adds nothing to them."""
+
+    about: str = Field(default="", description="One sentence: what this sub-problem is trying to achieve, in everyday words")
+    gaps: list[LLMPlainGap] = Field(default_factory=list, description="One entry for each listed open problem")
 
 
 # ── Studies: reading plan ──
