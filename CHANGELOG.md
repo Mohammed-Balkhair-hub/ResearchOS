@@ -6,6 +6,10 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-23
+
+Gaps that are easier to read and act on: each one has a plain explanation and a level of openness, ideas can be asked for on any gap and are searched for before they are shown, and a study keeps watching its gap.
+
 ### Added
 
 - **Separate models for chat, gap analysis and ideas.** Settings → Models now has a field for
@@ -193,6 +197,7 @@ First public release.
 - **Desktop apps** for macOS and Windows, a light and dark theme, and iPad access over the local
   network with PIN pairing.
 
+[0.2.2]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.2.2
 [0.2.1]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.1.0
