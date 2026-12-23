@@ -476,8 +476,44 @@ export interface FrontierData {
 
 // ───────────────────────────── Ideas on demand ─────────────────────────────
 
-/** How an idea attacks its gap. */
-export type IdeaRoute = 'transfer' | 'drop_assumption' | 'reconcile' | 'measure' | 'other';
+/** How an idea attacks its gap: drop a shared assumption, carry a mechanism over, collapse a trade-off, or replace a
+ *  heuristic by something derived. The last five are from ideas proposed before 0.2.3. */
+export type IdeaRoute = 'invert' | 'port' | 'collapse' | 'derive' | 'transfer' | 'drop_assumption' | 'reconcile' | 'measure' | 'other';
+
+/** What the researcher can run: ordinary compute, or only what a laptop can show (a derivation, a closed form, a small check). */
+export type IdeaResources = 'full' | 'light';
+
+/** Something an idea was made of. */
+export interface IdeaSpark {
+  tag: string;
+  /** outside: another discipline · tension: one paper criticising another · map: another community of this field ·
+   *  solved: solved in another sub-problem · angle: a research move · results: results on the same data · paper: a key paper. */
+  kind: 'outside' | 'tension' | 'map' | 'solved' | 'angle' | 'results' | 'notes' | 'paper';
+  label: string;
+  title: string | null;
+  year: number | null;
+  url: string;
+  paper_id: string | null;
+}
+
+/** What one tough reviewer said of an idea, read next to the other candidates. */
+export interface IdeaReview {
+  /** False when the review could not be made: the idea is shown unreviewed. */
+  reviewed: boolean;
+  objection: string;
+  severity: 'fatal' | 'serious' | 'minor' | '';
+  /** A much simpler method the reviewer thinks would do as well. */
+  trivial_baseline: string;
+  /** 1..5 */
+  novelty: number | null;
+  soundness: number | null;
+  significance: number | null;
+  /** The mechanism was changed once to answer the objection, and `change` says how. */
+  revised: boolean;
+  change: string;
+  /** A serious objection that no revision answered. */
+  standing: boolean;
+}
 
 /** The result of searching for work that already does a proposed idea. */
 export interface IdeaCheck {
@@ -498,7 +534,13 @@ export interface Idea {
   title: string;
   pitch: string;
   route: IdeaRoute;
-  borrowed_from: string;
+  borrowed_from?: string;
+  /** For a borrowed mechanism: what each element of the source becomes here, and where the analogy breaks. */
+  correspondence?: string;
+  /** For a formal idea: the exact statement to prove or the quantity derived. */
+  claim?: string;
+  sparks?: IdeaSpark[];
+  review?: IdeaReview | null;
   /** The gap it attacks, in the scan's precise wording, and that gap's short title. */
   gap: string;
   gap_title: string;
@@ -523,10 +565,13 @@ export interface IdeaBatch {
     study_id: string | null;
     study_title: string;
     gaps: { point: string; title: string }[];
+    resources?: IdeaResources;
   };
   ideas: Idea[];
-  /** Candidates a paper already does, kept with that paper. */
-  dropped: { title: string; pitch: string; done_by: PriorWork | null; note: string }[];
+  /** Candidates that were not kept, each with the reason: a paper already does it, the reviewer rejected it, or it only evaluates. */
+  dropped: { title: string; pitch: string; reason?: 'done' | 'review' | 'evaluation'; done_by: PriorWork | null; note: string }[];
+  /** Titles of candidates that passed but ranked below the ones shown. */
+  outranked?: string[];
   candidates: number;
   search_trouble?: string[];
   created_at: string;
@@ -823,6 +868,8 @@ export interface JobOptions {
   /** ideas: the sub-problem, and optionally one of its gaps in the scan's wording (omit for its strongest gaps). */
   subproblem_id?: string;
   gap?: string;
+  /** ideas: 'light' asks only for ideas whose first evidence a laptop can produce. */
+  resources?: IdeaResources;
   /** critique: stress-test a stored idea instead of typed text. */
   batch_id?: string;
   idea_id?: string;

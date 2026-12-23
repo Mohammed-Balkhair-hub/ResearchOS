@@ -6,6 +6,32 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Ideas are made from more, and attacked before you see them.** Asking for ideas now gathers
+  sparks first: where the niche's papers criticise each other, their results on the same data,
+  one method from each other community of the map, and mechanisms from other disciplines, found
+  by restating the gap without the field's vocabulary. Four focused routes then propose (drop a
+  shared assumption, carry a mechanism over, collapse a trade-off, replace a heuristic by
+  something derived) instead of one broad call.
+- **Review and one revision.** After the search for existing work, one tough reviewer reads the
+  candidates side by side, names the strongest objection to each and ranks them. The best with a
+  serious objection change their mechanism once and are searched for again. Each idea shows the
+  objection, what was changed, and where it came from; an unanswered objection is marked.
+- **Ideas are constructive.** An idea has to change how something is computed, learned or
+  proven. Benchmarks and audits are no longer proposed, and the "make the gap measurable" route
+  is gone. Dropped candidates say why: already done, rejected in review, or evaluation only.
+- **Asking again goes somewhere else.** Earlier ideas for the same gap are listed as taken, and
+  a different set of research moves is offered each time.
+- A request for ideas now makes about eight calls to the Ideas model instead of one and takes a
+  few minutes. At most three ideas are shown instead of four.
+
+### Added
+
+- **No GPU right now.** When you ask for ideas you say what you can run. Without a GPU, only
+  ideas whose first evidence is a derivation, a closed form or a check that runs on a laptop are
+  proposed, and the reviewer holds them to that.
+
 ## [0.2.2] - 2026-12-23
 
 Gaps that are easier to read and act on: each one has a plain explanation and a level of openness, ideas can be asked for on any gap and are searched for before they are shown, and a study keeps watching its gap.

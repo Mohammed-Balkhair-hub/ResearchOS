@@ -105,12 +105,11 @@ export default function TabIdeas() {
         key={openStudyId}
         studyId={openStudyId}
         ideaCount={mine}
-        onIdeas={() => {
-          if (mine > 0) {
-            openStudy(null);
-            setSection('ideas');
-          } else void askIdeas({ study_id: openStudyId });
+        onShowIdeas={() => {
+          openStudy(null);
+          setSection('ideas');
         }}
+        onAskIdeas={(resources) => void askIdeas({ study_id: openStudyId, resources })}
         onBack={() => {
           openStudy(null);
           setSection('studies');

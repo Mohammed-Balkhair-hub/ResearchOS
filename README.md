@@ -30,7 +30,7 @@ A local-first research operating system: it maps the literature of a research di
 | **Frontier scan** | Splits the field into sub-problems, measures how settled each one is from its own literature, and lists what is solved and what is still open in each. Each gap reads as a title, a plain explanation and a level of openness, with its evidence one click away; the whole scan exports as one brief. |
 | **Study a gap** | Pick an open aspect and get a study workspace: an adaptive reading plan, an editable matrix of those papers, a tutor that explains each paper from its full text, and notes kept together. |
 | **Hand-off** | One button collects the gap, the sub-field's state, the reading list, per-paper facts and your notes into a Markdown brief for any other assistant. |
-| **Ideas on demand** | Ask for ideas on a gap, a sub-problem or a study. They are built from the gap's evidence and each one is searched for in the literature before it is shown; the ones a paper already does are dropped, with that paper. |
+| **Ideas on demand** | Ask for ideas on a gap, a sub-problem or a study. Four routes draw on disagreements between papers, other communities of the map and other disciplines; each idea is searched for in the literature, read by a tough reviewer and revised once before it is shown. |
 | **Stress-test an idea** | A hostile reviewer hunts for prior work, then lists fatal flaws, weaknesses with fixes, hard questions and the cheapest experiment that could kill the idea. It is told what the scan found next to the idea. |
 | **One-click updates** | *Check for New Papers* merges what was published since the last run. Nothing already processed is searched, read or paid for again. |
 
@@ -148,15 +148,19 @@ A check is as good as the search behind it: it matches words, so a paper that so
 
 ### Ideas on demand
 
-Nothing proposes ideas by default. You ask for them on a gap, on a sub-problem (its strongest gaps) or inside a study, and they are built from what the scan already established ([`ideas.py`](backend/core/ideas.py)):
+Nothing proposes ideas by default. You ask for them on a gap, on a sub-problem (its strongest gaps) or inside a study, and say what you can run: experiments on GPUs, or nothing beyond a laptop. Then ([`ideas.py`](backend/core/ideas.py)):
 
-1. **Pack.** The gap and the words of the papers that state it, the nearest solved work and what separates the two, the closest papers and where they stop, what the check ruled out, how the niche's key papers work, and mechanisms from the rest of the map that could be borrowed. Inside a study, your own notes are added. Every item is numbered so that an idea can say what it rests on.
-2. **Propose.** One call to the Ideas model writes up to six candidates along different routes: borrow a mechanism from another sub-problem or field, drop an assumption every key paper shares, reconcile a trade-off, or make the gap measurable. Each carries its mechanism, the evidence behind it, why it has not been done, the smallest experiment, the main risk and the result that would kill it.
-3. **Search.** Each candidate is then looked for the way a gap is checked: OpenAlex, arXiv, the map and the papers the gap's own check found closest. Already done: dropped, and listed with the paper that does it. Partly done: kept, with the closest work and what the idea still adds. A search that read fewer than six papers is marked as weak. At most four ideas are kept.
+1. **Sparks.** What a new idea can be made of, gathered mostly without a model and numbered so an idea can say what it rests on: how the niche's key papers work; where they criticise each other, in the citing paper's own sentence (from the citation audit); the results they report on the same data; one method from each other community of the map; what other sub-problems have solved; and mechanisms from *outside the field*, found by restating the gap without the field's vocabulary and searching other disciplines for it (results that are about this field after all are set aside, and the most cited of the most relevant are kept). Three research moves from a fixed deck are offered as angles, a different three each time you ask. Inside a study your own notes are added. Ideas already proposed for the gap are listed as taken, so asking again goes somewhere else.
+2. **Propose, along four routes.** Four focused calls to the Ideas model instead of one broad one, each with its own move and only the sparks that move works from: *drop an assumption* every key paper shares; *carry a mechanism over* from elsewhere, with what maps to what and where the analogy breaks; *collapse a trade-off* between two lines of work; *replace a heuristic by something derived*, with the exact claim. Each returns at most two ideas, and none when its move does not fit. An idea must change how something is computed, learned or proven: a benchmark or an audit is not proposed.
+3. **Search.** Each candidate is looked for the way a gap is checked: OpenAlex, arXiv, the map and the papers the gap's own check found closest. Already done: dropped, and listed with the paper that does it. A search that read fewer than six papers is marked as weak.
+4. **Review.** One tough reviewer reads the surviving candidates side by side, each with what its search found, names the strongest objection to each, says whether a much simpler method would do as well, and ranks them. An idea with a fatal objection, or one that only evaluates, is dropped with the reason.
+5. **Revise.** The best candidates with a serious objection get one chance to change their mechanism, not their wording; a revised idea is searched for again. An objection that no revision answered stays on the idea, marked.
 
-**Stress-test** on an idea runs the adversarial review on it. The reviewer, for a proposed idea or one you type yourself, is told what the scan established next to it (the gaps it is closest to, what is solved there, what the check ruled out) and reads the papers behind those verdicts as prior work, so an idea that repeats a ruled-out gap is not left to the luck of one search.
+At most three ideas are shown. Each carries where it came from (another discipline, a disagreement, another community, a research move), the reviewer's objection and what was changed, the search behind it, the first test and what would kill it. Without a GPU, the first test is a derivation, a closed form or a check that runs on a laptop.
 
-An idea that survives is a starting point that has been looked for, not a paper: the search matches words and reads abstracts, and whether the mechanism works is what the first experiment is for.
+This costs more than a single call: four calls to the Ideas model to propose, one to review, up to three to revise, plus one Gap-analysis call per candidate, and it takes a few minutes. It is also one reviewer's reading, from abstracts: an idea that survives is a starting point that has been looked for and attacked once, not a paper.
+
+**Stress-test** on an idea runs the full adversarial review on it, with its own deeper search. That reviewer, for a proposed idea or one you type yourself, is told what the scan established next to it (the gaps it is closest to, what is solved there, what the check ruled out) and reads the papers behind those verdicts as prior work, so an idea that repeats a ruled-out gap is not left to the luck of one search.
 
 ### The incremental update
 
@@ -179,7 +183,7 @@ Each kind of work has its own model ID (Settings → Models). Any model ID can b
 | Workhorse | reading-plan curation, note drafts, plain summaries of gaps, the field brief | one call per plan, paper or sub-problem |
 | Chat | the grounded chat and the study tutor | one call per message |
 | Gap analysis | what is solved and open in each sub-problem, the check on every gap, on every proposed idea and on new papers for a study | about a hundred calls per frontier scan |
-| Ideas | sub-problem decomposition, proposing ideas, the stress-test review | few, large |
+| Ideas | sub-problem decomposition, proposing ideas along four routes, reviewing and revising them, the stress-test review | few, large: about eight per request for ideas |
 
 Chat and Gap analysis are separate from Ideas on purpose: you can put your strongest model on the few calls that propose ideas, a strong one on gap analysis, and a modest one on chat, where cost follows how much you talk to it. A heavy model on Gap analysis raises the cost of a scan the most, because that is where a scan makes most of its calls. Settings saved before these two existed keep the models their tasks were using (Chat the Ideas model, Gap analysis the Workhorse model), so upgrading changes nothing until you choose.
 
@@ -229,7 +233,7 @@ Both bundle the Python backend and the built frontend with PyInstaller; [`packag
 .venv/bin/python -m pytest backend/tests -q
 ```
 
-The suite is offline: no network, no API keys. It covers identifier cleaning and deduplication, query interpretation, PageRank, citation-sentence extraction, chunking and full-text search, settings masking, structured-output retry with caching and billing, the budget guard, a full build → update → update cycle that proves repeat runs make no paid calls, the frontier scan, the levels, plain summaries, field brief and export of its gaps, ideas on demand with their search and the context the stress test is given, a study from reading plan to context brief, the gap watch and the decisions on its findings, device pairing, and the HTTP access guard. `test_providers.py` points the real Gemini, OpenAI and Anthropic SDKs at a local mock of each vendor's API.
+The suite is offline: no network, no API keys. It covers identifier cleaning and deduplication, query interpretation, PageRank, citation-sentence extraction, chunking and full-text search, settings masking, structured-output retry with caching and billing, the budget guard, a full build → update → update cycle that proves repeat runs make no paid calls, the frontier scan, the levels, plain summaries, field brief and export of its gaps, ideas on demand (sparks, the four routes, the search, the review and the revision) and the context the stress test is given, a study from reading plan to context brief, the gap watch and the decisions on its findings, device pairing, and the HTTP access guard. `test_providers.py` points the real Gemini, OpenAI and Anthropic SDKs at a local mock of each vendor's API.
 
 ## Repository layout
 
@@ -248,7 +252,7 @@ backend/
     pdf_worker.py         parses one PDF in a child process, so a slow PDF cannot block the app
     frontier.py           sub-problems, maturity, open aspects grounded in full text and checked by search
     frontier_view.py      what a reader sees of a scan: each gap's level, title and plain words, the field brief, the export
-    ideas.py              ideas on demand for a gap: the evidence pack, the proposals, the search for each one
+    ideas.py              ideas on demand for a gap: sparks, four routes, the search, the review and one revision
     study.py              reading plans, note drafts, context brief and notebook export
     watch.py              per-study check for new work on its gap, the findings list, the gap's status
     synthesis_agents.py   grounded chat and tutor, adversarial critique, live prior-work search

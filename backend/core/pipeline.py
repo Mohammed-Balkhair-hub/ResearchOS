@@ -398,12 +398,20 @@ async def run_ideas(ctx: RunContext, options: dict) -> None:
     except ValueError as exc:
         raise PipelineError(str(exc)) from exc
     trouble = watch.trouble_text(sorted(ctx.notes.get("search_trouble") or []))
+    parts = [f"{stats['kept']} kept"]
+    if stats["done"]:
+        parts.append(f"{stats['done']} dropped because a paper already does them")
+    if stats["rejected"]:
+        parts.append(f"{stats['rejected']} rejected in review")
+    if stats["outranked"]:
+        parts.append(f"{stats['outranked']} ranked below the ones shown")
     ctx.log(
-        f"{stats['candidates']} ideas proposed and searched for: {stats['kept']} kept"
-        + (f", {stats['dropped']} dropped because a paper already does them" if stats["dropped"] else "") + "."
+        f"{stats['candidates']} ideas proposed, searched for and reviewed: " + ", ".join(parts) + "."
+        + (f" {stats['revised']} of the kept ones changed their mechanism to answer the reviewer." if stats["revised"] else "")
+        + ("" if stats["reviewed"] else " The review could not be made, so the ideas are shown unreviewed.")
         + (f" The search behind {stats['weak']} of them read too little to say much." if stats["weak"] else "")
         + (f" {trouble[0].upper()}{trouble[1:]}." if trouble else ""),
-        "warn" if stats["weak"] or not stats["kept"] else "success",
+        "warn" if stats["weak"] or not stats["kept"] or not stats["reviewed"] else "success",
     )
 
 

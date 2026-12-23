@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import tempfile
 from datetime import date, timedelta
@@ -746,7 +747,7 @@ def test_ideas_are_proposed_for_a_gap_searched_for_and_the_stress_test_knows_the
     asyncio.run(pipeline.run_build(ctx, {"skip_audit": True, "skip_extract": True}))
     ctx, _ = _ctx(db, llm, sources, wid, "gaps")
     asyncio.run(pipeline.run_gaps(ctx, {}))
-    assert "ideas_propose" not in llm.calls  # the scan still writes no ideas: they are asked for
+    assert not any(c.startswith("ideas_") for c in llm.calls)  # the scan still writes no ideas: they are asked for
     sub = db.subproblems(wid)[0]
     gap = sub["open"][0]
 
@@ -761,60 +762,123 @@ def test_ideas_are_proposed_for_a_gap_searched_for_and_the_stress_test_knows_the
     ctx, _ = _ctx(db, llm, sources, wid, "explain")
     assert asyncio.run(frontier_view.explain_stored(ctx)) == {"subproblems": 0, "written": 0, "missing": 0, "brief": True} and db.frontier_brief(wid)["goal"]
 
-    # Ideas for one gap. The model is given what the scan knows about it, numbered so an idea can say what it rests on.
+    # Two things the sparks draw on when the workspace has them: a citation in which one paper of the niche
+    # criticises another, and results that two of its papers report on the same data.
+    pool = sub["pool_ids"]
+    link = next(e for e in db.edges(wid) if e["src"] in pool and e["dst"] in pool)
+    db.set_edge(wid, link["src"], link["dst"], stance="contrasting", confidence=0.9, contexts=["Unlike [1], which breaks on long inputs, we stay stable."])
+    for pid, result in ((pool[0], "91.2% on StubSet-1, slow."), (pool[1], "88.0% on StubSet-1, real time.")):
+        db.save_matrix_row(wid, pid, {"method": "Stub method.", "datasets": ["StubSet-1"], "results": result, "limitations": "Stub limitation."}, "fulltext", "fake")
+
+    # Ideas for one gap: four routes, each given the gap, what must not be proposed, and the sparks for its own move.
     ctx, events = _ctx(db, llm, sources, wid, "ideas")
     asyncio.run(pipeline.run_ideas(ctx, {"subproblem_id": sub["id"], "gap": gap["point"]}))
-    asked = llm.prompts["ideas_propose"]
-    for needle in (
-        "[G1] Stub open aspect A.", "how open: Wide open; stated by 2 papers, each in its own words", f"stated by {gap['paper']['title']}",
-        "nearest solved work: Stub solved aspect, offline only.", "what the gap needs beyond it: Stub: the streaming case is not covered.",
-        "ALREADY SOLVED in this sub-problem (do not propose these again):", "RULED OUT (looked open until a search found the paper that does it; do not propose these):",
-        "- Stub open aspect C, already solved elsewhere. Done by", "Other open points of this sub-problem (context, not targets):",
-        "HOW THE KEY PAPERS OF THIS NICHE WORK:\n[K1] ", "SOLVED IN OTHER SUB-PROBLEMS of this field:\n[S1] (Synthetic Sub-Problem",
-    ):
-        assert needle in asked, needle
-    assert "[G2]" not in asked and "THE RESEARCHER'S OWN NOTES" not in asked
+    asked = {route: llm.prompts[f"ideas_{route}"] for route in ideas.ROUTES}
+    for route, prompt in asked.items():
+        for needle in (
+            "[G1] Stub open aspect A.", "how open: Wide open; stated by 2 papers, each in its own words", f"stated by {gap['paper']['title']}",
+            "nearest solved work: Stub solved aspect, offline only.", "what the gap needs beyond it: Stub: the streaming case is not covered.",
+            "ALREADY SOLVED in this sub-problem (do not propose these again):", "RULED OUT (looked open until a search found the paper that does it; do not propose these):",
+            "- Stub open aspect C, already solved elsewhere. Done by", "Other open points of this sub-problem (context, not targets):",
+            "HOW THE KEY PAPERS OF THIS NICHE WORK:\n[K1] ", "ANGLES worth a try", "RESOURCES: ordinary academic compute", "A benchmark, an evaluation protocol",
+        ):
+            assert needle in prompt, (route, needle)
+        assert "[G2]" not in prompt and "THE RESEARCHER'S OWN NOTES" not in prompt and "ALREADY PROPOSED for this gap" not in prompt and "make the gap measurable" not in prompt.lower()
+    assert "YOUR MOVE: REMOVE A SHARED ASSUMPTION" in asked["invert"] and "YOUR MOVE: REPLACE A HEURISTIC" in asked["derive"]
+    # The disagreement and the shared results reach the routes that work from them, in the papers' own words.
+    assert "\n[T1] " in asked["collapse"] and "criticises" in asked["collapse"] and "\n[T1] " not in asked["port"] and "“Unlike [1], which breaks on long inputs, we stay stable.”" in asked["invert"]
+    assert "\n[R1] On StubSet-1:" in asked["collapse"] and "91.2% on StubSet-1, slow." in asked["collapse"] and "\n[R1] " in asked["derive"] and "\n[R1] " not in asked["port"]
+    # Only the port route is shown mechanisms from elsewhere: other sub-problems, and another discipline, found by
+    # restating the gap without the field's words. A result that is about this field after all is not "outside".
+    assert "SOLVED IN OTHER SUB-PROBLEMS of this field:\n[S1] (Synthetic Sub-Problem" in asked["port"] and "\n[S1] " not in asked["invert"]
+    assert "MECHANISMS FROM OUTSIDE THE FIELD. The gap, in neutral words: Stub: keep an estimate consistent while its inputs change." in asked["port"]
+    assert "\n[X1] (control theory) Circuit Discovery Attribution study number" in asked["port"] and "\n[X1] " not in asked["collapse"]
+    assert "sparse autoencoders" not in "\n".join(line.lower() for line in asked["port"].split("\n") if line.startswith("[X"))
+    assert "- Stub open aspect A." in llm.prompts["ideas_analogy"]
 
-    # Each candidate is searched for before it is kept. Done already: dropped, on record with the paper. Partly done:
-    # kept with the closest work and what the idea still adds. The same idea twice counts once.
+    # Six candidates (the same idea twice counts once). Each is searched for; then one reviewer reads the survivors
+    # side by side with what the search found, and the best with a serious objection change their mechanism once.
     batch = db.idea_batches(wid)[0]
-    assert batch["candidates"] == 3 and batch["origin"]["kind"] == "gap" and batch["origin"]["subproblem_name"] == sub["name"]
-    assert batch["origin"]["gaps"] == [{"point": gap["point"], "title": gap["title"]}]
-    first, second = batch["ideas"]
-    assert (first["title"], first["route"], first["borrowed_from"], first["gap"], first["gap_title"]) == ("Stub idea: a fresh mechanism", "transfer", "[M1]", gap["point"], gap["title"])
-    assert first["check"]["verdict"] == "novel" and first["check"]["screened"] >= ideas.THIN_SEARCH and not first["check"]["thin"] and first["critique"] is None
-    assert first["check"]["queries"][0].startswith("sparse autoencoders features") and first["check"]["queries"][1] == "dictionary learning features"
-    assert (second["title"], second["route"]) == ("Stub idea that is partly done", "other")  # an unknown route and a gap number out of range are tolerated
-    assert second["check"]["verdict"] == "partly_done" and second["check"]["difference"] == "Stub: the other half is new." and second["check"]["closest"][0]["overlap"] == "Stub: covers half."
-    assert second["gap"] == gap["point"]
-    (dropped,) = batch["dropped"]
-    assert dropped["title"] == "Stub idea that is already done" and dropped["done_by"]["title"] and dropped["done_by"]["overlap"] == "Stub: this paper does it."
-    assert {"type": "ideas_done", "id": batch["id"]} in events and {"ideas_propose", "ideas_check"} <= set(llm.calls)
+    assert batch["candidates"] == 6 and batch["origin"]["kind"] == "gap" and batch["origin"]["subproblem_name"] == sub["name"] and batch["origin"]["resources"] == "full"
+    assert batch["origin"]["gaps"] == [{"point": gap["point"], "title": gap["title"]}] and batch["sparks"]["tensions"] == 1 and batch["sparks"]["outside"] >= 1
+    panel = llm.prompts["ideas_review"]
+    assert "CANDIDATE IDEAS for the target gap" in panel and "(route: invert)" in panel and "A search of" in panel and "already done" not in panel.split("CANDIDATE IDEAS")[1]
+    repaired, clean, standing = batch["ideas"]  # the reviewer's order, then the one whose objection still stands
+    assert (repaired["title"], repaired["route"]) == ("Stub idea ported from outside, repaired", "port")
+    assert repaired["review"] == {"reviewed": True, "objection": "Stub: the borrowed step is unstable here.", "severity": "serious", "trivial_baseline": "",
+                                  "novelty": 5, "soundness": 2, "significance": 4, "revised": True, "change": "Stub: constrained the borrowed step.", "standing": False}
+    assert repaired["correspondence"] == "Stub: their state becomes our scene." and repaired["check"]["verdict"] == "novel"  # searched for again after the change
+    revision = llm.prompts["ideas_revise"]
+    assert "A tough reviewer's strongest objection" in revision and "the mechanism itself has to change" in revision
+    assert (clean["title"], clean["route"], clean["gap"], clean["gap_title"]) == ("Stub idea: a fresh mechanism", "invert", gap["point"], gap["title"])
+    assert clean["check"]["verdict"] == "novel" and clean["check"]["screened"] >= ideas.THIN_SEARCH and not clean["check"]["thin"] and clean["critique"] is None
+    assert clean["check"]["queries"][0].startswith("sparse autoencoders features") and clean["check"]["queries"][1] == "dictionary learning features"
+    assert clean["review"]["severity"] == "minor" and not clean["review"]["revised"] and not clean["review"]["standing"]
+    # What an idea was made of: the tagged items it names. A tag that does not exist is not shown.
+    assert [s["kind"] for s in clean["sparks"]] == ["angle", "paper"] and clean["sparks"][0]["title"] in ideas.ANGLES and clean["sparks"][1]["tag"] == "K1"
+    assert standing["title"] == "Stub idea that is partly done" and standing["route"] == "collapse" and standing["gap"] == gap["point"]  # a gap number out of range is tolerated
+    assert standing["check"]["verdict"] == "partly_done" and standing["check"]["difference"] == "Stub: the other half is new." and standing["check"]["closest"][0]["overlap"] == "Stub: covers half."
+    assert standing["review"]["standing"] and standing["review"]["trivial_baseline"] == "Stub: nearest neighbour." and not standing["review"]["revised"]
+    # Nothing is dropped in silence: each one says why.
+    reasons = {d["title"]: d for d in batch["dropped"]}
+    assert {t: d["reason"] for t, d in reasons.items()} == {"Stub idea that is already done": "done", "Stub idea that only audits": "evaluation", "Stub idea with a fatal flaw": "review"}
+    assert reasons["Stub idea that is already done"]["done_by"]["overlap"] == "Stub: this paper does it." and reasons["Stub idea with a fatal flaw"]["note"] == "Stub: the mechanism cannot work."
+    assert {"type": "ideas_done", "id": batch["id"]} in events and {"ideas_analogy", "ideas_invert", "ideas_port", "ideas_collapse", "ideas_derive", "ideas_check", "ideas_review", "ideas_revise"} <= set(llm.calls)
     assert "<gap>Stub open aspect A.</gap>" in llm.prompts["ideas_check"]
 
-    # For a whole sub-problem the request covers its strongest gaps; inside a study it also reads the reader's notes.
+    # Asking again for the same gap goes somewhere else: the earlier ideas are listed as taken, and other angles are offered.
+    first_angles = set(re.findall(r"^\[(A\d+)\] ", asked["invert"], flags=re.M))
+    asyncio.run(pipeline.run_ideas(ctx, {"subproblem_id": sub["id"], "gap": gap["point"]}))
+    again = llm.prompts["ideas_invert"]
+    assert "ALREADY PROPOSED for this gap" in again and "- Stub idea: a fresh mechanism: Stub: does what the closest work cannot." in again
+    assert "- Stub idea with a fatal flaw (dropped: rejected in review)" in again and "- Stub idea that is already done (dropped: a paper already does it)" in again
+    assert len(first_angles) == 3 and not first_angles & set(re.findall(r"^\[(A\d+)\] ", again, flags=re.M))
+    assert ideas.angles_for([gap], 0) == ideas.angles_for([gap], 0) != ideas.angles_for([gap], 1)
+
+    # For a whole sub-problem the request covers its strongest gaps. Inside a study it also reads the reader's notes,
+    # and without a GPU it asks only for ideas whose first evidence a laptop can produce.
     asyncio.run(pipeline.run_ideas(ctx, {"subproblem_id": sub["id"]}))
     whole = db.idea_batches(wid)[0]
     assert whole["origin"]["kind"] == "subproblem" and [g["point"] for g in whole["origin"]["gaps"]][0] == gap["point"] and len(whole["origin"]["gaps"]) == ideas.MAX_TARGETS
-    assert "[G3] " in llm.prompts["ideas_propose"] and "TARGET GAPS" in llm.prompts["ideas_propose"]
+    assert "[G3] " in llm.prompts["ideas_port"] and "TARGET GAPS" in llm.prompts["ideas_port"]
     sid = study.create(db, wid, sub["id"], gap["point"], None)
     db.update_study(sid, overview_note="My own observation: the streaming case breaks on long inputs.")
-    asyncio.run(pipeline.run_ideas(ctx, {"study_id": sid}))
+    asyncio.run(pipeline.run_ideas(ctx, {"study_id": sid, "resources": "light"}))
     mine = db.idea_batches(wid)[0]
-    assert mine["origin"]["kind"] == "study" and mine["origin"]["study_id"] == sid and mine["origin"]["gaps"][0]["point"] == gap["point"]
-    assert "THE RESEARCHER'S OWN NOTES" in llm.prompts["ideas_propose"] and "My own observation: the streaming case breaks" in llm.prompts["ideas_propose"]
-    assert len(db.idea_batches(wid)) == 3
+    assert mine["origin"]["kind"] == "study" and mine["origin"]["study_id"] == sid and mine["origin"]["gaps"][0]["point"] == gap["point"] and mine["origin"]["resources"] == "light"
+    for route in ideas.ROUTES:
+        assert "THE RESEARCHER'S OWN NOTES" in llm.prompts[f"ideas_{route}"] and "My own observation: the streaming case breaks" in llm.prompts[f"ideas_{route}"]
+        assert "RESOURCES: the researcher has NO GPU right now." in llm.prompts[f"ideas_{route}"]
+    assert "The researcher has no GPU right now" in llm.prompts["ideas_review"] and mine["ideas"][1]["experiment"] == "Stub: laptop check."
+    assert len(db.idea_batches(wid)) == 4
     for options, message in (({"subproblem_id": sub["id"], "gap": "A gap that a re-check reworded."}, "no longer in the scan"),
                              ({"subproblem_id": "nope"}, "not in the current scan"), ({"study_id": "nope"}, "Study not found")):
         with pytest.raises(pipeline.PipelineError, match=message):
             asyncio.run(pipeline.run_ideas(ctx, options))
+
+    # A review that cannot be made is said on every idea; it is not passed off as a pass.
+    real = llm.structured
+
+    async def no_review(tier, schema, *args, **kwargs):
+        if schema.__name__ == "LLMIdeaPanel":
+            raise LLMError("the provider is not answering")
+        return await real(tier, schema, *args, **kwargs)
+
+    llm.structured = no_review
+    asyncio.run(pipeline.run_ideas(ctx, {"subproblem_id": db.subproblems(wid)[1]["id"]}))
+    llm.structured = real
+    unreviewed = db.idea_batches(wid)[0]
+    assert unreviewed["ideas"] and all(i["review"]["reviewed"] is False and not i["review"]["objection"] for i in unreviewed["ideas"])
+    assert [d["reason"] for d in unreviewed["dropped"]] == ["done"] and len(unreviewed["ideas"]) == ideas.KEPT and len(unreviewed["outranked"]) == 2
+    first = clean
 
     # The stress test of a proposed idea is told what the scan established next to it, reads the papers behind
     # those verdicts as prior work, and its verdict is kept on the idea.
     ctx, events = _ctx(db, llm, sources, wid, "critique")
     asyncio.run(pipeline.run_critique(ctx, {"batch_id": batch["id"], "idea_id": first["id"]}))
     critique = db.critiques(wid)[0]
-    assert db.idea_batch(wid, batch["id"])["ideas"][0]["critique"] == {"id": critique["id"], "verdict": critique["verdict"], "summary": critique["summary"]}
+    tested = next(i for i in db.idea_batch(wid, batch["id"])["ideas"] if i["id"] == first["id"])
+    assert tested["critique"] == {"id": critique["id"], "verdict": critique["verdict"], "summary": critique["summary"]}
     assert critique["title"] == first["title"] and critique["used_scan"] and {"type": "ideas_updated"} in events
     review = llm.prompts["idea_critique"]
     assert "What the author's own frontier scan established in this area." in review and "- OPEN (Wide open) in " in review
@@ -833,9 +897,12 @@ def test_ideas_are_proposed_for_a_gap_searched_for_and_the_stress_test_knows_the
     # (gaps); proposing ideas and the review use the strongest (reasoning); neither is the chat's.
     used = {purpose: tier for purpose, tier in db.query("SELECT DISTINCT purpose, tier FROM llm_calls WHERE workspace_id=?", (wid,))}
     assert {k: used[k] for k in ("frontier_decompose", "frontier_assess", "frontier_merge", "frontier_verify", "frontier_explain", "frontier_brief",
-                                 "ideas_propose", "ideas_check", "idea_critique")} == {
+                                 "ideas_analogy", "ideas_invert", "ideas_port", "ideas_collapse", "ideas_derive", "ideas_check", "ideas_review", "ideas_revise",
+                                 "idea_critique")} == {
         "frontier_decompose": "reasoning", "frontier_assess": "gaps", "frontier_merge": "gaps", "frontier_verify": "gaps",
-        "frontier_explain": "workhorse", "frontier_brief": "workhorse", "ideas_propose": "reasoning", "ideas_check": "gaps", "idea_critique": "reasoning"}
+        "frontier_explain": "workhorse", "frontier_brief": "workhorse", "ideas_analogy": "lite", "ideas_invert": "reasoning", "ideas_port": "reasoning",
+        "ideas_collapse": "reasoning", "ideas_derive": "reasoning", "ideas_check": "gaps", "ideas_review": "reasoning", "ideas_revise": "reasoning",
+        "idea_critique": "reasoning"}
     assert "chat" not in used.values()
 
 

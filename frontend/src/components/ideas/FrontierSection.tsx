@@ -27,6 +27,7 @@ import {
   type IdeaBatch,
   type JobOptions,
   type GapLevel,
+  type IdeaResources,
   type OpenBasis,
   type PriorWork,
   type RuledOutPoint,
@@ -38,7 +39,7 @@ import { BRAND } from '../../theme/tokens';
 import { copyText, errorMessage, fmtCompact, relTime, saveTextFile, slugify, truncate } from '../../lib/format';
 import { useApp } from '../../lib/store';
 import { EmptyState, ErrorState, InlineError, LoadingState, Popover, Spinner } from '../../lib/ui';
-import { JobCard, PriorWorkList, STAGE, StageBadge } from './shared';
+import { AskIdeas, JobCard, PriorWorkList, STAGE, StageBadge } from './shared';
 
 export type StartStudy = (body: { subproblem_id?: string; focus?: string; title?: string }) => Promise<void>;
 
@@ -693,7 +694,8 @@ function SubproblemRow({
         point={pt}
         study={studyFor(pt)}
         ideaCount={proposed}
-        onIdeas={() => (proposed > 0 ? onShowIdeas() : onAskIdeas({ subproblem_id: sub.id, gap: pt.point }))}
+        onShowIdeas={onShowIdeas}
+        onAskIdeas={(resources) => onAskIdeas({ subproblem_id: sub.id, gap: pt.point, resources })}
         busy={busy}
         starting={starting === key}
         waiting={job !== null}
@@ -816,16 +818,14 @@ function SubproblemRow({
               </button>
             )}
             {sub.open.length > 0 && (
-              <button
-                type="button"
-                className="btn btn-outline"
+              <AskIdeas
                 disabled={job !== null}
-                title={job ? 'Another job is running.' : 'Propose ideas for the strongest gaps of this sub-problem. Each is searched for before it is shown.'}
-                onClick={() => onAskIdeas({ subproblem_id: sub.id })}
+                title={job ? 'Another job is running.' : 'Propose ideas for the strongest gaps of this sub-problem. Each is searched for and reviewed before it is shown.'}
+                onAsk={(resources) => onAskIdeas({ subproblem_id: sub.id, resources })}
               >
                 <Lightbulb size={15} aria-hidden="true" />
                 Propose ideas
-              </button>
+              </AskIdeas>
             )}
             <span className="text-xs text-ink-3">Both cover the whole sub-problem rather than one gap.</span>
           </div>
@@ -858,7 +858,8 @@ function GapRow({
   point,
   study,
   ideaCount,
-  onIdeas,
+  onShowIdeas,
+  onAskIdeas,
   busy,
   starting,
   waiting,
@@ -870,8 +871,9 @@ function GapRow({
   study: StudySummary | undefined;
   /** Ideas already proposed for this gap. */
   ideaCount: number;
-  /** Propose ideas for this gap, or show the ones there are. */
-  onIdeas: () => void;
+  onShowIdeas: () => void;
+  /** Propose ideas for this gap, for what the reader can run. */
+  onAskIdeas: (resources: IdeaResources) => void;
   busy: boolean;
   starting: boolean;
   waiting: boolean;
@@ -900,22 +902,22 @@ function GapRow({
             <ChevronDown size={15} className={`transition-transform ${details ? 'rotate-180' : ''}`} aria-hidden="true" />
             Details
           </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={ideaCount === 0 && waiting}
-            title={
-              ideaCount > 0
-                ? 'See the ideas proposed for this gap.'
-                : waiting
-                  ? 'Another job is running.'
-                  : 'Propose ideas for this gap from its evidence. Each is searched for in the literature before it is shown.'
-            }
-            onClick={onIdeas}
-          >
-            <Lightbulb size={15} aria-hidden="true" />
-            {ideaCount > 0 ? `Ideas · ${ideaCount}` : 'Ideas'}
-          </button>
+          {ideaCount > 0 ? (
+            <button type="button" className="btn btn-ghost" title="See the ideas proposed for this gap." onClick={onShowIdeas}>
+              <Lightbulb size={15} aria-hidden="true" />
+              {`Ideas · ${ideaCount}`}
+            </button>
+          ) : (
+            <AskIdeas
+              className="btn btn-ghost"
+              disabled={waiting}
+              title={waiting ? 'Another job is running.' : 'Propose ideas for this gap from its evidence. Each is searched for and reviewed before it is shown.'}
+              onAsk={onAskIdeas}
+            >
+              <Lightbulb size={15} aria-hidden="true" />
+              Ideas
+            </AskIdeas>
+          )}
           {study ? (
             <button type="button" className="btn btn-outline" onClick={() => onOpenStudy(study.id)}>
               <BookOpenCheck size={15} aria-hidden="true" />

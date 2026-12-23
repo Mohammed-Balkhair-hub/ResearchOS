@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, GraduationCap, Lightbulb, ListChecks, NotebookPen, Pencil, Radar, TableProperties } from 'lucide-react';
-import { ApiError, api, type ChatMessage, type ReadingStatus, type Study, type StudyPaper, type WatchItem } from '../api/client';
+import { ApiError, api, type ChatMessage, type IdeaResources, type ReadingStatus, type Study, type StudyPaper, type WatchItem } from '../api/client';
 import { errorMessage } from '../lib/format';
 import { useApp } from '../lib/store';
 import { ErrorState, LoadingState, ProgressBar } from '../lib/ui';
-import { StageBadge } from './ideas/shared';
+import { AskIdeas, StageBadge } from './ideas/shared';
 import ReadingPlan from './study/ReadingPlan';
 import { ContextButton, StudyMenu } from './study/StudyActions';
 import StudyChat, { type ExplainRequest } from './study/StudyChat';
@@ -42,14 +42,16 @@ export default function StudyView({
   studyId,
   onBack,
   ideaCount = 0,
-  onIdeas,
+  onShowIdeas,
+  onAskIdeas,
 }: {
   studyId: string;
   onBack: () => void;
   /** Ideas already proposed for this study. */
   ideaCount?: number;
-  /** Propose ideas for this gap, or show the ones there are. */
-  onIdeas?: () => void;
+  onShowIdeas?: () => void;
+  /** Propose ideas for this gap, for what the reader can run. */
+  onAskIdeas?: (resources: IdeaResources) => void;
 }) {
   const { currentId, studyVersions, versions, job, startJob, reportError, toast } = useApp();
   const [study, setStudy] = useState<Study | null>(null);
@@ -274,24 +276,28 @@ export default function StudyView({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {onIdeas && (
-              <button
-                type="button"
-                className="btn btn-outline"
-                disabled={ideaCount === 0 && job !== null}
-                title={
-                  ideaCount > 0
-                    ? 'See the ideas proposed for this gap.'
-                    : job
-                      ? 'Another job is running.'
-                      : 'Propose ideas for this gap from its evidence, the reading plan and your notes. Each is searched for before it is shown.'
-                }
-                onClick={onIdeas}
-              >
+            {ideaCount > 0 && onShowIdeas ? (
+              <button type="button" className="btn btn-outline" title="See the ideas proposed for this gap." onClick={onShowIdeas}>
                 <Lightbulb size={16} aria-hidden="true" />
-                <span className="hidden sm:inline">{ideaCount > 0 ? `Ideas · ${ideaCount}` : 'Propose ideas'}</span>
-                <span className="sm:hidden">{ideaCount > 0 ? ideaCount : 'Ideas'}</span>
+                <span className="hidden sm:inline">{`Ideas · ${ideaCount}`}</span>
+                <span className="sm:hidden">{ideaCount}</span>
               </button>
+            ) : (
+              onAskIdeas && (
+                <AskIdeas
+                  disabled={job !== null}
+                  title={
+                    job
+                      ? 'Another job is running.'
+                      : 'Propose ideas for this gap from its evidence, the reading plan and your notes. Each is searched for and reviewed before it is shown.'
+                  }
+                  onAsk={onAskIdeas}
+                >
+                  <Lightbulb size={16} aria-hidden="true" />
+                  <span className="hidden sm:inline">Propose ideas</span>
+                  <span className="sm:hidden">Ideas</span>
+                </AskIdeas>
+              )
             )}
             <ContextButton study={study} />
             <StudyMenu study={study} onDelete={() => void remove()} />

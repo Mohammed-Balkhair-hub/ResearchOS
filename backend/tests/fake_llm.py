@@ -142,23 +142,35 @@ class FakeLLM(LLMClient):
             return {"goal": "Stub: what the field is after.", "approaches": ["Stub approach one.", "Stub approach two."], "settled": "Stub: what is settled.",
                     "active": "Stub: where the activity is.",
                     "terms": [{"term": "Stub open aspect", "meaning": "Stub: a placeholder gap."}, {"term": "quantum annealing", "meaning": "Not in the scan."}]}
+        if schema == "LLMAnalogy":
+            # One query that finds the test corpus's other community, one that finds nothing.
+            return {"problem": "Stub: keep an estimate consistent while its inputs change.",
+                    "queries": [{"field": "control theory", "query": "circuit discovery attribution"}, {"field": "statistics", "query": "zzz nothing matches this"}]}
         if schema == "LLMIdeas":
             gaps = [int(n) for n in re.findall(r"^\[G(\d+)\] ", prompt, flags=re.M)] or [1]
-            # Three candidates: one nobody has done, one a paper already does, one that is partly done.
-            return {"ideas": [
-                {"title": "Stub idea: a fresh mechanism", "pitch": "Stub: does what the closest work cannot.", "gap_n": gaps[0], "route": "transfer", "borrowed_from": "[M1]",
-                 "mechanism": "Stub: build it this way.", "why_it_could_work": "Stub: because of [K1].", "why_not_done": "Stub: nobody tried.",
-                 "experiment": "Stub: StubSet-1, baseline-A, accuracy.", "risk": "Stub: it may not converge.", "kill": "Stub: no gain over baseline-A.",
-                 "queries": ["sparse autoencoders features", "dictionary learning features"]},
-                {"title": "Stub idea that is already done", "pitch": "Stub: repeats existing work.", "gap_n": gaps[-1], "route": "reconcile",
-                 "mechanism": "Stub: the same as a published paper.", "why_it_could_work": "Stub.", "why_not_done": "Stub.", "experiment": "Stub.",
-                 "risk": "Stub.", "kill": "Stub.", "queries": ["sparse autoencoders features"]},
-                {"title": "Stub idea that is partly done", "pitch": "Stub: extends a published half.", "gap_n": 99, "route": "something else",
-                 "mechanism": "Stub: the other half.", "why_it_could_work": "Stub.", "why_not_done": "Stub.", "experiment": "Stub.",
-                 "risk": "Stub.", "kill": "Stub.", "queries": []},
-                {"title": "A mechanism fresh: stub idea", "pitch": "Stub: the first idea again in other words.", "mechanism": "Stub.", "why_it_could_work": "Stub.",
-                 "why_not_done": "Stub.", "experiment": "Stub.", "risk": "Stub.", "kill": "Stub."},
-            ]}
+            angle = (re.findall(r"^\[(A\d+)\] ", prompt, flags=re.M) or ["A1"])[0]
+            outside = (re.findall(r"^\[(X\d+)\] ", prompt, flags=re.M) or re.findall(r"^\[(M\d+)\] ", prompt, flags=re.M) or ["S1"])[0]
+
+            def idea(title, pitch, **more):
+                return {"title": title, "pitch": pitch, "gap_n": gaps[0], "mechanism": "Stub: build it this way.", "why_it_could_work": "Stub: because of [K1].",
+                        "why_not_done": "Stub: nobody tried.", "experiment": "Stub: laptop check." if "NO GPU" in prompt else "Stub: StubSet-1, baseline-A, accuracy.",
+                        "risk": "Stub: it may not converge.", "kill": "Stub: no gain over baseline-A.", "queries": ["sparse autoencoders features", "dictionary learning features"], **more}
+
+            # Each route answers with its own move. Between them: one clean idea, one that gets revised, one a paper
+            # already does, one that is only an audit, one that is partly done and cannot be repaired, one with a fatal
+            # flaw, and the first idea again in other words.
+            if "REMOVE A SHARED ASSUMPTION" in prompt:
+                return {"ideas": [idea("Stub idea: a fresh mechanism", "Stub: does what the closest work cannot.", rests_on=["K1", angle, "Z9"])]}
+            if "CARRY A MECHANISM OVER" in prompt:
+                return {"ideas": [
+                    idea("Stub idea ported from outside", "Stub: borrows a classic step.", correspondence="Stub: their state becomes our scene.",
+                         why_it_could_work=f"Stub: the structure matches [{outside}].", rests_on=f"[{outside}]"),
+                    idea("Stub idea that is already done", "Stub: repeats existing work.", gap_n=gaps[-1], queries=["sparse autoencoders features"])]}
+            if "COLLAPSE A TRADE-OFF" in prompt:
+                return {"ideas": [idea("Stub idea that only audits", "Stub: measures how often methods fail.", why_it_could_work="Stub: [T1] shows the disagreement."),
+                                  idea("Stub idea that is partly done", "Stub: extends a published half.", gap_n=99, queries=[])]}
+            return {"ideas": [idea("Stub idea with a fatal flaw", "Stub: cannot work.", claim="Stub: the bound holds for all inputs."),
+                              idea("A mechanism fresh: stub idea", "Stub: the first idea again in other words.")]}
         if schema == "LLMIdeaCheck":
             idea = re.search(r"<idea>(.*?)</idea>", prompt, re.S)
             text = idea.group(1) if idea else ""
@@ -169,6 +181,34 @@ class FakeLLM(LLMClient):
                 return {"verdict": "partly_done", "solver_n": 0, "findings": [{"n": nums[0], "relation": "partial", "note": "Stub: covers half."}],
                         "difference": "Stub: the other half is new.", "note": "Stub: half exists."}
             return {"verdict": "novel", "solver_n": 0, "findings": [], "difference": "", "note": "Stub: nothing found does this."}
+        if schema == "LLMIdeaPanel":
+            titles = {int(n): title for n, title in re.findall(r"^\[(\d+)\] (.*?) \(route: ", prompt, flags=re.M)}
+            reviews = []
+            for n, title in titles.items():
+                if "only audits" in title:
+                    reviews.append({"n": n, "constructive": False, "objection": "Stub: it proposes no method.", "severity": "minor"})
+                elif "fatal flaw" in title:
+                    reviews.append({"n": n, "objection": "Stub: the mechanism cannot work.", "severity": "Fatal", "novelty": 9})
+                elif "ported" in title:
+                    reviews.append({"n": n, "objection": "Stub: the borrowed step is unstable here.", "severity": "serious", "fix": "Stub: constrain it.",
+                                    "novelty": 5, "soundness": 2, "significance": 4})
+                elif "partly done" in title:
+                    reviews.append({"n": n, "objection": "Stub: a simpler method does as well.", "severity": "minor", "trivial_baseline": "Stub: nearest neighbour."})
+                else:
+                    reviews.append({"n": n, "objection": "Stub: needs one more ablation.", "severity": "minor", "novelty": 4, "soundness": 4, "significance": 3})
+            # Best first: the ported idea, then the rest in reverse order of proposal. One candidate is left out of the ranking.
+            first = [n for n, t in titles.items() if "ported" in t]
+            rest = [n for n in sorted(titles, reverse=True) if n not in first]
+            return {"reviews": reviews, "ranking": first + rest[:-1]}
+        if schema == "LLMIdeaRevision":
+            block = prompt.split("A tough reviewer's strongest objection")[0].split("An idea proposed for the target gap:")[-1]
+            if "ported" in block:
+                return {"repaired": True, "change": "Stub: constrained the borrowed step.",
+                        "idea": {"title": "Stub idea ported from outside, repaired", "pitch": "Stub: borrows a classic step, constrained.", "gap_n": 1,
+                                 "mechanism": "Stub: the constrained version.", "correspondence": "Stub: their state becomes our scene.",
+                                 "why_it_could_work": "Stub: the structure matches [K1].", "why_not_done": "Stub.", "experiment": "Stub.", "risk": "Stub.",
+                                 "kill": "Stub.", "rests_on": ["K1"], "queries": ["sparse autoencoders features"]}}
+            return {"repaired": False, "change": "", "idea": None}
         if schema == "LLMReadingPlan":
             # A deliberately uneven plan: the size follows the candidates, not a fixed number.
             stages = ["foundations", "core", "core", "frontier", "frontier", "evaluation", "context"]

@@ -1,8 +1,71 @@
-import { ExternalLink, X } from 'lucide-react';
-import type { MaturityStage, PriorWork } from '../../api/client';
+import { useRef, useState, type ReactNode } from 'react';
+import { Cpu, ExternalLink, Sigma, X } from 'lucide-react';
+import type { IdeaResources, MaturityStage, PriorWork } from '../../api/client';
 import { BRAND } from '../../theme/tokens';
 import { useApp } from '../../lib/store';
-import { ProgressBar, Spinner } from '../../lib/ui';
+import { Popover, ProgressBar, Spinner } from '../../lib/ui';
+
+/**
+ * The button that asks for ideas. It opens one question first: what can you run? The answer decides
+ * what kind of first evidence an idea may need, which changes the ideas more than anything else.
+ */
+export function AskIdeas({
+  className = 'btn btn-outline',
+  disabled = false,
+  title,
+  children,
+  onAsk,
+}: {
+  className?: string;
+  disabled?: boolean;
+  title?: string;
+  children: ReactNode;
+  onAsk: (resources: IdeaResources) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
+  const choose = (resources: IdeaResources) => {
+    setOpen(false);
+    onAsk(resources);
+  };
+  return (
+    <>
+      <button ref={btn} type="button" className={className} disabled={disabled} title={title} onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-haspopup="dialog">
+        {children}
+      </button>
+      <Popover open={open} onClose={() => setOpen(false)} anchor={btn} align="end" width={340} label="Propose ideas">
+        <div className="space-y-3 p-3.5">
+          <div>
+            <h3 className="text-sm font-semibold text-ink">Propose ideas</h3>
+            <p className="mt-1 text-[13px] leading-relaxed text-ink-2">
+              Four different routes are tried. Every idea is searched for in the literature and read by a tough reviewer before you see it. This takes a few
+              minutes and several calls to your Ideas model.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <p className="section-title">What can you run?</p>
+            <button type="button" className="tap-row flex w-full items-start gap-2.5 rounded-lg border border-line p-2.5 text-left hover:bg-surface-alt" onClick={() => choose('full')}>
+              <Cpu size={16} className="mt-0.5 shrink-0 text-ink-2" aria-hidden="true" />
+              <span>
+                <span className="block text-[13px] font-semibold text-ink">Experiments on GPUs</span>
+                <span className="block text-xs leading-relaxed text-ink-2">Ideas whose first test needs ordinary compute.</span>
+              </span>
+            </button>
+            <button type="button" className="tap-row flex w-full items-start gap-2.5 rounded-lg border border-line p-2.5 text-left hover:bg-surface-alt" onClick={() => choose('light')}>
+              <Sigma size={16} className="mt-0.5 shrink-0 text-ink-2" aria-hidden="true" />
+              <span>
+                <span className="block text-[13px] font-semibold text-ink">No GPU right now</span>
+                <span className="block text-xs leading-relaxed text-ink-2">
+                  Only ideas whose first evidence is a derivation, a closed form, or a check that runs on a laptop in minutes.
+                </span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </Popover>
+    </>
+  );
+}
 
 export const STAGE: Record<MaturityStage, { label: string; color: string; hint: string }> = {
   emerging: { label: 'Emerging', color: BRAND.teal, hint: 'Little literature yet; the questions are still being framed' },
