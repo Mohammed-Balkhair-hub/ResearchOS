@@ -6,6 +6,10 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-23
+
+Ideas are made from more and attacked before you see them, and workspaces can be merged.
+
 ### Changed
 
 - **Ideas are made from more, and attacked before you see them.** Asking for ideas now gathers
@@ -230,6 +234,7 @@ First public release.
 - **Desktop apps** for macOS and Windows, a light and dark theme, and iPad access over the local
   network with PIN pairing.
 
+[0.2.3]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.2.3
 [0.2.2]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.2.2
 [0.2.1]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.2.0
