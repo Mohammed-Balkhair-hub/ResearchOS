@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -36,6 +36,9 @@ import TabIdeas from './components/TabIdeas';
 import TabMatrix from './components/TabMatrix';
 import { clamp, errorMessage, fmtCompact, fmtTime, fmtUsd, relTime, truncate } from './lib/format';
 import { useApp, type TabId } from './lib/store';
+
+// The reading room brings the PDF renderer with it, so it is fetched the first time a paper is opened.
+const PaperReader = lazy(() => import('./components/reader/PaperReader'));
 import {
   ErrorState,
   InlineError,
@@ -225,6 +228,12 @@ export default function App() {
         <SlideOver open={inspectorVisible} onClose={() => openPaper(null)} label="Paper inspector" width={460}>
           {selectedPaperId && <PaperInspector paperId={selectedPaperId} onClose={() => openPaper(null)} />}
         </SlideOver>
+      )}
+
+      {app.reader && currentId && (
+        <Suspense fallback={null}>
+          <PaperReader key={app.reader.paperId} paperId={app.reader.paperId} studyId={app.reader.studyId} onClose={app.closeReader} />
+        </Suspense>
       )}
 
       <SettingsModal />

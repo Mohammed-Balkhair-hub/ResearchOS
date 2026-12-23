@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { BookCopy, CheckCircle2, Circle, CircleDot, FileText, GraduationCap, ListChecks, NotebookPen, Plus, RefreshCw, Sparkles, TableProperties, Trash2 } from 'lucide-react';
+import { BookCopy, BookOpen, CheckCircle2, Circle, CircleDot, FileText, GraduationCap, ListChecks, NotebookPen, Plus, RefreshCw, Sparkles, TableProperties, Trash2 } from 'lucide-react';
 import type { ReadingDepth, ReadingStage, ReadingStatus, Study, StudyLevel, StudyPaper } from '../../api/client';
 import { BRAND } from '../../theme/tokens';
 import { fmtCompact } from '../../lib/format';
@@ -151,7 +151,7 @@ export default function ReadingPlan({
             </header>
             <ol className="space-y-2">
               {list.map((p) => (
-                <PlanRow key={p.paper_id} paper={p} onStatus={onStatus} onExplain={onExplain} onNotes={onNotes} onRemove={onRemove} />
+                <PlanRow key={p.paper_id} paper={p} studyId={study.id} onStatus={onStatus} onExplain={onExplain} onNotes={onNotes} onRemove={onRemove} />
               ))}
             </ol>
           </section>
@@ -165,18 +165,20 @@ export default function ReadingPlan({
 
 function PlanRow({
   paper,
+  studyId,
   onStatus,
   onExplain,
   onNotes,
   onRemove,
 }: {
   paper: StudyPaper;
+  studyId: string;
   onStatus: (paper: StudyPaper, status: ReadingStatus) => void;
   onExplain: (paper: StudyPaper) => void;
   onNotes: (paper: StudyPaper) => void;
   onRemove: (paper: StudyPaper) => void;
 }) {
-  const { openPaper } = useApp();
+  const { openPaper, openReader } = useApp();
   const depth = DEPTH[paper.depth] ?? DEPTH.read;
   const next = NEXT_STATUS[paper.status];
   const StatusIcon = paper.status === 'done' ? CheckCircle2 : paper.status === 'reading' ? CircleDot : Circle;
@@ -254,6 +256,10 @@ function PlanRow({
           </p>
         )}
         <div className="mt-2 flex flex-wrap items-center gap-1">
+          <button type="button" className="btn btn-primary" onClick={() => openReader(paper.paper_id, studyId)} title="Open the PDF with the three-pass guide, a tutor beside the page, and tools to highlight and write">
+            <BookOpen size={15} aria-hidden="true" />
+            Study
+          </button>
           <button type="button" className="btn btn-outline" onClick={() => onExplain(paper)}>
             <GraduationCap size={15} aria-hidden="true" />
             Explain

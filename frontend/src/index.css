@@ -395,3 +395,24 @@
   user-select: none;
   -webkit-touch-callout: none;
 }
+
+/* Reading room: the outline that shows which mark a list entry points at. */
+@keyframes reader-flash {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  15%,
+  70% {
+    opacity: 1;
+  }
+}
+.reader-flash {
+  animation: reader-flash 1.8s ease-in-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .reader-flash {
+    animation-duration: 0.01s;
+    opacity: 1;
+  }
+}

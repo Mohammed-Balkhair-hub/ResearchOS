@@ -29,6 +29,7 @@ A local-first research operating system: it maps the literature of a research di
 | **Grounded chat** | Questions answered from the papers you select, with numbered citations back to the exact passage and KaTeX-rendered mathematics. |
 | **Frontier scan** | Splits the field into sub-problems, measures how settled each one is from its own literature, and lists what is solved and what is still open in each. Each gap reads as a title, a plain explanation and a level of openness, with its evidence one click away; the whole scan exports as one brief. |
 | **Study a gap, a sub-problem or the field** | A study workspace at three levels: an adaptive reading plan, an editable matrix of those papers, a tutor that explains each paper from its full text, and notes. What you have read and noted follows a paper into every study that holds it. |
+| **Reading room** | Open a paper's PDF and read it in three passes. The guide marks the passages for each pass in that pass's own colour, a tutor beside the page answers about the passage you point at, and you highlight, write with a pen and pin notes, with a mouse, a finger or an Apple Pencil. |
 | **Hand-off** | One button collects the gap, the sub-field's state, the reading list, per-paper facts and your notes into a Markdown brief for any other assistant. |
 | **Ideas on demand** | Ask for ideas on a gap, a sub-problem or a study. The gap is first read for its cause and for the same problem in other disciplines; five routes then propose, and each idea is searched for in the literature, read by a tough reviewer and revised once before it is shown. |
 | **Stress-test an idea** | A hostile reviewer hunts for prior work, then lists fatal flaws, weaknesses with fixes, hard questions and the cheapest experiment that could kill the idea. It is told what the scan found next to the idea. |
@@ -141,6 +142,18 @@ Whatever the level, a study gives you:
 - **Read once, read everywhere.** Whether you have read a paper, and your notes on it, belong to the paper and not to one plan. A paper that comes onto a new plan already read in another study, in any workspace, arrives marked as read with its notes, and a change in one study shows in the others. Each paper says which other studies hold it. Libraries from before this are converted once: the furthest status counts, and notes written in different studies are joined under the study they came from.
 - **Notes.** One note per paper plus a synthesis, all in one place. *Draft notes with AI* writes a scaffold from the full text and appends it below what you wrote.
 - **Hand-off.** *Copy context for another assistant* assembles the gap, the sub-problem's measured state, the reading list, the extracted facts for each paper, your notes and the disagreements between the papers into one Markdown brief. The notebook export gives the same material organised for reading.
+
+### Reading a paper: three passes, a pen and a tutor
+
+**Study** on a reading plan, or **Read and annotate** in the paper inspector, opens the paper's PDF in the reading room ([`reader.py`](backend/core/reader.py)).
+
+- **Three passes, three fixed colours.** Reading a paper once from start to end is slow and little of it stays. The guide follows S. Keshav's three-pass method. *Pass 1, skim* (yellow): the problem, the claims, the headline result and the conclusion, with a short card on what kind of paper it is. *Pass 2, understand* (green): the key steps of the method, definitions, the experimental setup, the results that carry the claims, and the figures worth studying. *Pass 3, question* (red): assumptions, admitted limitations, places where the evidence is thinner than the claim, and what is left open. A colour always means the same pass. Each pass lists its marks, says how long to give it, and ends with questions you should be able to answer; the tutor can check you on them.
+- **Every mark is a passage that is really there.** *Mark this paper for me* is one request to the workhorse model. It answers with quotations, and each one is looked up in the PDF's own text, whatever the line breaks and hyphens did to it. A quotation that cannot be found is dropped, never placed by guesswork, and the guide says how many were. Opened from a study, the marks lean towards the gap you are studying. The reference list is never marked.
+- **A tutor beside the page.** Select a passage and choose *Ask*, or type a question. The tutor has the whole paper, knows which page is in front of you and which passage you pointed at, and cites pages; a page number in an answer turns the PDF to that page. Answers can be saved to your notes. This conversation belongs to the paper and is separate from the study's.
+- **Your own marks.** Highlight text (blue, purple or orange, never a pass colour), write and draw with a pen in three widths, use a wide see-through marker over figures and equations, erase strokes, and pin notes to the page. Undo and redo work on all of it. Your highlights can be added to the paper's notes in one step.
+- **Touch and Apple Pencil.** With a pencil, the pencil uses the tool and your finger scrolls and pinches to zoom. Without one, a finger uses the tool and the hand tool scrolls. Only the pages near the screen are drawn, so a long paper stays light on a tablet.
+- **The marks go with the paper.** Like reading status and notes, the guide, your marks and the pass you have reached belong to the paper and show wherever it is opened, in any study or workspace. *Download the PDF with my marks* writes them into the file as standard annotations, so Zotero, Preview, GoodNotes or Acrobat show the same highlights, strokes and notes.
+- **No PDF yet?** The reading room fetches an open copy on the spot, or takes a file you attach.
 
 ### Watching a gap while you work on it
 
@@ -277,6 +290,7 @@ backend/
     frontier_view.py      what a reader sees of a scan: each gap's level, title and plain words, the field brief, the export
     ideas.py              ideas on demand: the gap read for its cause, sparks, five routes, the search, the review, one revision
     merge.py              several workspaces into one new one: papers once, links joined and completed
+    reader.py             the reading room: where each word of a PDF sits, the three-pass guide, the tutor beside the page, annotated export
     study.py              reading plans, note drafts, context brief and notebook export
     watch.py              per-study check for new work on its gap, the findings list, the gap's status
     synthesis_agents.py   grounded chat and tutor, adversarial critique, live prior-work search
@@ -299,6 +313,8 @@ docs/                     the download page (GitHub Pages)
 - arXiv allows one request every three seconds, so a reading plan takes a few minutes and a frontier scan, which also fetches papers and checks every open point, several.
 - When a paper index refuses or stops answering during a scan (OpenAlex's free daily allowance runs out quickly without a key), the checks can only read papers the scan already had. The Frontier screen says so at the top and offers **Re-check gaps**, which runs only the checks again and keeps the scan.
 - The check on a gap can only rule out what a keyword search finds. A gap marked "still open" means nothing among the papers screened does it, not that nothing exists. Points that rest on the whole set of papers (a shared assumption, an unexplored setting) are the model's reading of that set and deserve the most scrutiny.
+- The reading room's guide reads up to the reference list, so appendices are not marked, and a very long paper is marked only in its first part. A scanned PDF can be read and drawn on but has no text to highlight or mark. The pen draws strokes of one width each; it does not vary with pressure.
+- Marks made in ResearchOS are written into the PDF only when you download it. Annotations already inside a PDF are shown as part of the page and cannot be edited.
 - Model output is not ground truth. The app shows its evidence (quotes, queries, papers read) so that you can check it.
 
 ## Citing

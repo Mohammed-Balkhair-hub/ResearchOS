@@ -58,6 +58,10 @@ class FakeLLM(LLMClient):
             "evaluation [2]. The reconstruction objective is $\\mathcal{L} = \\lVert x - \\hat{x} \\rVert_2^2 + "
             "\\lambda \\lVert f \\rVert_1$.\n\n| Aspect | Source |\n|---|---|\n| Method | [1] |\n| Evaluation | [2] |\n"
         )
+        if purpose == "reader_tutor":
+            # Beside a paper the tutor points at pages, not at numbered sources.
+            answer = ("**Synthetic answer** (stub model). The passage says a small dictionary is a prefix of a larger one (p. 2). "
+                      "The limits are listed near the end (pp. 3-4). As background, $k$-sparse coding keeps the top $k$ activations.")
         for i in range(0, len(answer), 40):
             yield answer[i : i + 40]
         self._log(ctx, "anthropic", f"fake-{tier}", tier, purpose, _Reply(answer, len(prompt) // 4, len(answer) // 4, f"fake-{tier}", 0.0002),
@@ -220,6 +224,27 @@ class FakeLLM(LLMClient):
                                  "why_it_could_work": "Stub: the structure matches [K1].", "why_not_done": "Stub.", "experiment": "Stub.", "risk": "Stub.",
                                  "kill": "Stub.", "rests_on": ["K1"], "queries": ["sparse autoencoders features"]}}
             return {"repaired": False, "change": "", "idea": None}
+        if schema == "LLMReadingGuide":
+            # Quotations lifted from the pages shown, one per kind, plus two that must be thrown away:
+            # one that is not in the paper at all and one that repeats a passage already marked.
+            pages = [(int(n), body.split()) for n, body in re.findall(r"=== Page (\d+) ===\n(.*?)(?=\n\n=== Page|\n</paper>)", prompt, flags=re.S)]
+            kinds = ["problem", "claim", "result", "conclusion", "method", "definition", "setup", "evidence", "figure",
+                     "assumption", "limitation", "weak_point", "open_question"]
+            marks, cursor = [], {}
+            for i, kind in enumerate(kinds):
+                n, words = pages[i % len(pages)]
+                start = cursor.get(n, 0)
+                cursor[n] = start + 14
+                # A model reads "repre- sentation" and writes "representation", and is often a page off.
+                quote = " ".join(words[start:start + 12]).replace("- ", "")
+                marks.append({"kind": kind, "page": n + (1 if i == 2 else 0), "quote": quote, "note": f"Stub: why this {kind} matters."})
+            marks.append({"kind": "claim", "page": 1, "quote": "a sentence the authors never wrote anywhere in this particular paper at all", "note": "Stub."})
+            marks.append({"kind": "limitation", "page": marks[0]["page"], "quote": marks[0]["quote"], "note": "Stub: a repeat."})
+            marks.append({"kind": "a kind that does not exist", "page": 1, "quote": marks[1]["quote"], "note": "Stub."})
+            return {"category": "Stub: a method paper.", "context": "Stub: builds on dictionary learning.", "contributions": ["Stub contribution."],
+                    "correctness": "Stub: the assumptions look reasonable.", "clarity": "Stub: clearly written.", "marks": marks,
+                    "check_1": ["Stub: what problem does it address?"], "check_2": ["Stub: how does the method work?"],
+                    "check_3": ["Stub: what does it assume?"]}
         if schema == "LLMReadingPlan":
             # A deliberately uneven plan: the size follows the candidates, not a fixed number.
             stages = ["foundations", "core", "core", "frontier", "frontier", "evaluation", "context"]

@@ -8,6 +8,22 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ### Added
 
+- **The reading room.** *Study* on a reading plan (or *Read and annotate* in the paper inspector)
+  opens the paper's PDF with everything needed to study it in one place.
+  - **Three passes, three fixed colours.** *Mark this paper for me* prepares the paper for the
+    three-pass method: a skim (yellow), a read for understanding (green) and a critical read
+    (red). Each pass has its own marks, a time to give it and questions to answer before moving
+    on. Every mark is a quotation found word for word in the PDF; one that cannot be found is
+    dropped, and the guide says how many were. Opened from a study, the marks lean towards its gap.
+  - **A tutor beside the page.** It has the whole paper, knows the page in front of you and the
+    passage you select, and cites pages you can jump to. Its answers can be saved to your notes.
+  - **Highlighter, pen, marker, eraser and page notes**, with undo and redo. They work with a
+    mouse, a finger and an Apple Pencil: with a pencil, the pencil writes and the finger scrolls
+    and pinches to zoom.
+  - **The marks belong to the paper** and show wherever it is opened. *Download the PDF with my
+    marks* writes them into the file as standard annotations that Zotero, Preview and GoodNotes
+    show.
+  - A paper without a PDF can fetch an open copy, or take a file, from inside the reading room.
 - **Study the whole field.** A third level of study next to a gap and a sub-problem. Its reading
   plan tells the field's story: the papers that changed it, in the order the ideas arrived and
   each with what changed because of it; the main lines of work today; and where the field is

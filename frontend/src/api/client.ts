@@ -913,6 +913,82 @@ export interface JobOptions {
   idea_id?: string;
 }
 
+// ───────────────────────────── Reading room ─────────────────────────────
+
+/** One of the three reading passes. The colour is fixed: it means the same pass on every paper. */
+export interface ReaderPass {
+  step: 1 | 2 | 3;
+  name: string;
+  color: string;
+  minutes: string;
+  goal: string;
+  kinds: string[];
+}
+
+export type AnnotationKind = 'highlight' | 'ink' | 'note';
+
+/** A mark on a page. Positions are fractions of the page (0 to 1 from the top left); pages count from 1. */
+export interface Annotation {
+  id: string;
+  page: number;
+  kind: AnnotationKind;
+  /** 'guide' marks were placed by the three-pass guide; 'user' marks are the reader's own. */
+  source: 'user' | 'guide';
+  /** The pass a guide mark belongs to; 0 for the reader's own. */
+  step: number;
+  label: string;
+  color: string;
+  data: { rects?: number[][]; pts?: number[]; w?: number; tool?: 'pen' | 'marker'; x?: number; y?: number };
+  quote: string;
+  note: string;
+}
+
+export interface ReadingGuide {
+  created_at: string;
+  model: string;
+  five: { category: string; context: string; contributions: string[]; correctness: string; clarity: string };
+  checks: Record<string, string[]>;
+  counts: Record<string, number>;
+  asked: number;
+  placed: number;
+  truncated: boolean;
+  focus: { study_id: string; title: string } | null;
+}
+
+export interface ReadingRecord {
+  status: ReadingStatus;
+  note: string;
+  /** The last pass the reader finished, 0 to 3. */
+  step: number;
+}
+
+export interface ReaderView {
+  paper: { id: string; title: string; authors_short: string; year: number | null; venue: string; url: string; pdf_status: string; can_fetch: boolean };
+  has_pdf: boolean;
+  /** False for a scan: it can be read and drawn on, but not highlighted by text or marked by the guide. */
+  has_text: boolean;
+  pages: { w: number; h: number }[];
+  reading: ReadingRecord;
+  annotations: Annotation[];
+  guide: ReadingGuide | null;
+  guide_state: { running: boolean; error: string | null };
+  passes: ReaderPass[];
+  kind_labels: Record<string, string>;
+  user_colors: string[];
+  ink_colors: string[];
+  study: { id: string; title: string; gap: string; why: string; look_for: string } | null;
+}
+
+/** [x0, y0, x1, y1, text, line] with positions as fractions of the page. */
+export type PageWord = [number, number, number, number, string, number];
+
+export interface ReaderQuestion {
+  message: string;
+  page: number;
+  quote: string;
+  study_id: string | null;
+}
+
 // ───────────────────────────── Connection ─────────────────────────────
 
 const LS_SERVER = 'ros.server';
@@ -1146,6 +1222,46 @@ export const api = {
     const q = token ? `?token=${encodeURIComponent(token)}` : '';
     return `${getServerUrl()}/api/workspaces/${id}/studies/${studyId}/export/${format}${q}`;
   },
+  // Reading room
+  getReader: (id: string, paperId: string, studyId?: string | null) =>
+    get<ReaderView>(`/workspaces/${id}/papers/${paperId}/reader${studyId ? `?study_id=${studyId}` : ''}`),
+  /** The PDF itself. Fetched with the auth header, so it also works from a paired device. */
+  getPdf: async (id: string, paperId: string, signal?: AbortSignal): Promise<ArrayBuffer> => {
+    let res: Response;
+    try {
+      res = await fetch(`${getServerUrl()}/api/workspaces/${id}/papers/${paperId}/pdf`, { headers: headers(false), signal });
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') throw err;
+      throw new ApiError(0, 'Cannot reach the ResearchOS server.');
+    }
+    if (!res.ok) throw await parseError(res);
+    return res.arrayBuffer();
+  },
+  fetchPdf: (id: string, paperId: string, studyId?: string | null) =>
+    post<ReaderView>(`/workspaces/${id}/papers/${paperId}/pdf/fetch${studyId ? `?study_id=${studyId}` : ''}`),
+  getPageWords: (id: string, paperId: string, page: number) => get<PageWord[]>(`/workspaces/${id}/papers/${paperId}/reader/words?page=${page}`),
+  addAnnotations: (id: string, paperId: string, items: Annotation[]) =>
+    post<Annotation[]>(`/workspaces/${id}/papers/${paperId}/reader/annotations`, { items }),
+  patchAnnotation: (id: string, paperId: string, annotationId: string, changes: { color?: string; note?: string }) =>
+    patch<Annotation>(`/workspaces/${id}/papers/${paperId}/reader/annotations/${annotationId}`, changes),
+  deleteAnnotations: (id: string, paperId: string, ids: string[]) =>
+    post<void>(`/workspaces/${id}/papers/${paperId}/reader/annotations/delete`, { ids }),
+  startGuide: (id: string, paperId: string, studyId?: string | null) =>
+    post<ReaderView['guide_state']>(`/workspaces/${id}/papers/${paperId}/reader/guide`, { study_id: studyId ?? null }),
+  removeGuide: (id: string, paperId: string, studyId?: string | null) =>
+    del<ReaderView>(`/workspaces/${id}/papers/${paperId}/reader/guide${studyId ? `?study_id=${studyId}` : ''}`),
+  patchReading: (id: string, paperId: string, changes: Partial<ReadingRecord>) =>
+    patch<ReadingRecord>(`/workspaces/${id}/papers/${paperId}/reader/progress`, changes),
+  /** The reader's own highlights and notes as Markdown. */
+  getReaderMarks: (id: string, paperId: string) => get<{ markdown: string }>(`/workspaces/${id}/papers/${paperId}/reader/marks`),
+  annotatedPdfUrl: (id: string, paperId: string): string => {
+    const token = getToken();
+    const q = token ? `?token=${encodeURIComponent(token)}` : '';
+    return `${getServerUrl()}/api/workspaces/${id}/papers/${paperId}/reader/export${q}`;
+  },
+  getReaderChat: (id: string, paperId: string) => get<ChatMessage[]>(`/workspaces/${id}/papers/${paperId}/reader/chat`),
+  clearReaderChat: (id: string, paperId: string) => del<void>(`/workspaces/${id}/papers/${paperId}/reader/chat`),
+
   getCritiques: (id: string) => get<IdeaCritique[]>(`/workspaces/${id}/critiques`),
   deleteCritique: (id: string, critiqueId: string) => del<void>(`/workspaces/${id}/critiques/${critiqueId}`),
 
@@ -1166,23 +1282,9 @@ export const api = {
  * POSTs a chat turn and yields events as the answer streams in. Uses fetch + ReadableStream
  * rather than EventSource so it can POST a body and send the auth header (works in WKWebView).
  */
-export async function* streamChat(
-  workspaceId: string,
-  message: string,
-  scope: ChatScope,
-  signal?: AbortSignal,
-  /** Chat inside a study: grounded in its papers, with a tutor's manner, kept in the study's own thread. */
-  studyId?: string,
-): AsyncGenerator<ChatStreamEvent> {
-  const res = await fetch(`${getServerUrl()}/api/workspaces/${workspaceId}/chat`, {
-    method: 'POST',
-    headers: headers(true),
-    body: JSON.stringify({ message, scope, study_id: studyId ?? null }),
-    signal,
-  });
+async function* readEvents(res: Response): AsyncGenerator<ChatStreamEvent> {
   if (!res.ok) throw await parseError(res);
   if (!res.body) throw new ApiError(0, 'Streaming is not supported by this browser.');
-
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -1202,6 +1304,34 @@ export async function* streamChat(
       if (data) yield JSON.parse(data) as ChatStreamEvent;
     }
   }
+}
+
+export async function* streamChat(
+  workspaceId: string,
+  message: string,
+  scope: ChatScope,
+  signal?: AbortSignal,
+  /** Chat inside a study: grounded in its papers, with a tutor's manner, kept in the study's own thread. */
+  studyId?: string,
+): AsyncGenerator<ChatStreamEvent> {
+  const res = await fetch(`${getServerUrl()}/api/workspaces/${workspaceId}/chat`, {
+    method: 'POST',
+    headers: headers(true),
+    body: JSON.stringify({ message, scope, study_id: studyId ?? null }),
+    signal,
+  });
+  yield* readEvents(res);
+}
+
+/** A question to the tutor beside an open paper: it knows the page in view and the passage pointed at. */
+export async function* streamReaderChat(workspaceId: string, paperId: string, question: ReaderQuestion, signal?: AbortSignal): AsyncGenerator<ChatStreamEvent> {
+  const res = await fetch(`${getServerUrl()}/api/workspaces/${workspaceId}/papers/${paperId}/reader/chat`, {
+    method: 'POST',
+    headers: headers(true),
+    body: JSON.stringify(question),
+    signal,
+  });
+  yield* readEvents(res);
 }
 
 // ───────────────────────────── WebSocket (job progress + live log) ─────────────────────────────

@@ -719,3 +719,54 @@ class LLMWatch(BaseModel):
 
     items: list[LLMWatchItem] = Field(default_factory=list, description="Only the papers that are not unrelated")
     summary: str = Field(default="", description="One sentence: what changed for this gap, or that nothing did")
+
+
+# ───────────────────────────── Reading room ─────────────────────────────
+
+# What a mark points at. Each kind belongs to exactly one reading pass (core.reader.KIND_STEP).
+MarkKind = Literal["problem", "claim", "result", "conclusion", "method", "definition", "setup", "evidence", "figure",
+                   "assumption", "limitation", "weak_point", "open_question"]
+_MARK_ALIASES = {
+    "contribution": "claim", "contributions": "claim", "claims": "claim", "results": "result", "headline": "result",
+    "conclusions": "conclusion", "methods": "method", "approach": "method", "definitions": "definition", "term": "definition",
+    "experiment": "setup", "experiments": "setup", "experimental_setup": "setup", "baseline": "setup", "dataset": "setup",
+    "table": "figure", "caption": "figure", "assumptions": "assumption", "limitations": "limitation", "weakness": "weak_point",
+    "weak_evidence": "weak_point", "weak": "weak_point", "future_work": "open_question", "open": "open_question",
+    "question": "open_question",
+}
+
+
+class LLMMark(BaseModel):
+    kind: MarkKind = Field(description="What this passage is, from the list given for its pass")
+    page: int = Field(description="The page number in the header above the passage")
+    quote: str = Field(description="The passage, copied exactly from the page text: 8 to 35 words from one paragraph")
+    note: str = Field(default="", description="One short sentence for the reader: why it matters, or what to ask of it")
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _known_kind(cls, v: object) -> str:
+        v = re.sub(r"[^a-z]+", "_", str(v or "").strip().lower()).strip("_")
+        return _MARK_ALIASES.get(v, v)
+
+
+class LLMReadingGuide(BaseModel):
+    """A paper prepared for three reading passes: what to look at on each, and what to be able to answer."""
+
+    category: str = Field(description="What kind of paper this is (a new method, a measurement study, a survey, ...), in one sentence")
+    context: str = Field(description="Which line of work it belongs to and what it builds on, in one or two sentences")
+    contributions: list[str] = Field(default_factory=list, description="Its main contributions, 2 to 4, each one short sentence")
+    correctness: str = Field(description="Whether its assumptions and evidence look sound at first sight, in one or two sentences")
+    clarity: str = Field(description="How well it is written and what will be hard to follow, in one sentence")
+    marks: list[LLMMark] = Field(description="The passages to highlight, for all three passes")
+    check_1: list[str] = Field(default_factory=list, description="2 or 3 questions the reader should be able to answer after the first pass")
+    check_2: list[str] = Field(default_factory=list, description="2 or 3 questions for after the second pass")
+    check_3: list[str] = Field(default_factory=list, description="2 or 3 questions for after the third pass")
+
+    @field_validator("marks", mode="before")
+    @classmethod
+    def _usable_marks(cls, v: object) -> object:
+        """One mark of a kind that does not exist should cost that mark, not the whole guide."""
+        if not isinstance(v, list):
+            return v
+        known = set(MarkKind.__args__)
+        return [m for m in v if not isinstance(m, dict) or LLMMark._known_kind(m.get("kind")) in known]

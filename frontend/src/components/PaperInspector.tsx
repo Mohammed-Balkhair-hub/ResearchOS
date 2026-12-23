@@ -31,7 +31,7 @@ const PDF_STATUS_COPY: Record<PaperDetail['pdf_status'], string> = {
 };
 
 export default function PaperInspector({ paperId, onClose }: { paperId: string; onClose: () => void }) {
-  const { currentId, graph, theme, openPaper, reloadGraph, reportError, versions, job, startJob, toast } = useApp();
+  const { currentId, graph, theme, openPaper, openReader, reloadGraph, reportError, versions, job, startJob, toast } = useApp();
   const [detail, setDetail] = useState<PaperDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState('');
@@ -285,6 +285,18 @@ export default function PaperInspector({ paperId, onClose }: { paperId: string; 
             onChange={(e) => void onFile(e.target.files?.[0])}
           />
           <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="btn btn-primary"
+              title="Open the PDF with the three-pass guide, a tutor beside the page, and tools to highlight and write"
+              onClick={() => {
+                openReader(d.id);
+                openPaper(null);
+              }}
+            >
+              <BookOpenText size={15} aria-hidden="true" />
+              Read and annotate
+            </button>
             <button type="button" className="btn btn-outline" disabled={uploading} onClick={() => fileRef.current?.click()}>
               {uploading ? <Spinner size={15} /> : <FileUp size={15} aria-hidden="true" />}
               {uploading ? 'Parsing PDF…' : d.pdf_status === 'parsed' ? 'Replace PDF' : 'Attach PDF'}

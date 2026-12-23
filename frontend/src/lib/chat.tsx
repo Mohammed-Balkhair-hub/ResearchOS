@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { ArrowUp, ChevronDown, Square } from 'lucide-react';
-import { api, streamChat, type ChatMessage, type ChatScope, type ChatSource } from '../api/client';
+import { api, streamChat, type ChatMessage, type ChatScope, type ChatSource, type ChatStreamEvent } from '../api/client';
 import { errorMessage, truncate } from './format';
 import { Markdown } from './Markdown';
 import { useApp } from './store';
@@ -18,8 +18,24 @@ export interface PendingAnswer {
 
 export type SendOutcome = 'ok' | 'stopped' | 'failed' | 'skipped';
 
-/** One conversation: the workspace-wide thread, or a study's own thread when `studyId` is given. */
-export function useChatThread(workspaceId: string | null, studyId?: string) {
+/** Where a conversation is kept and who answers it, when it is not the workspace's or a study's own. */
+export interface ChatTransport<X = unknown> {
+  /** Changes when the conversation is a different one. */
+  key: string;
+  load: () => Promise<ChatMessage[]>;
+  clear: () => Promise<void>;
+  stream: (question: string, extra: X | undefined, signal: AbortSignal) => AsyncGenerator<ChatStreamEvent>;
+}
+
+export interface SendOptions<X = unknown> {
+  /** Passed to the transport with the question (for example the page and the passage pointed at). */
+  extra?: X;
+  /** How the question reads in the list, when that differs from what was typed. */
+  shown?: string;
+}
+
+/** One conversation: the workspace-wide thread, a study's own thread when `studyId` is given, or `transport`'s. */
+export function useChatThread<X = unknown>(workspaceId: string | null, studyId?: string, transport?: ChatTransport<X>) {
   const { reportError } = useApp();
   const [messages, setMessages] = useState<ChatMessage[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -27,17 +43,20 @@ export function useChatThread(workspaceId: string | null, studyId?: string) {
   const [sendError, setSendError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
+  const transportRef = useRef(transport);
+  transportRef.current = transport;
+  const transportKey = transport?.key ?? '';
 
   const load = useCallback(async () => {
     if (!workspaceId) return;
     try {
-      setMessages(await api.getChat(workspaceId, studyId));
+      setMessages(transportRef.current ? await transportRef.current.load() : await api.getChat(workspaceId, studyId));
       setLoadError(null);
     } catch (err) {
       if ((err as { status?: number }).status === 401) reportError(err);
       else setLoadError(errorMessage(err));
     }
-  }, [workspaceId, studyId, reportError]);
+  }, [workspaceId, studyId, transportKey, reportError]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     abortRef.current?.abort();
@@ -49,7 +68,7 @@ export function useChatThread(workspaceId: string | null, studyId?: string) {
   }, [load]);
 
   const send = useCallback(
-    async (text: string, scope: ChatScope): Promise<SendOutcome> => {
+    async (text: string, scope: ChatScope, options?: SendOptions<X>): Promise<SendOutcome> => {
       const question = text.trim();
       if (!question || !workspaceId || busyRef.current) return 'skipped';
       busyRef.current = true;
@@ -57,7 +76,7 @@ export function useChatThread(workspaceId: string | null, studyId?: string) {
       const controller = new AbortController();
       abortRef.current = controller;
       const now = () => new Date().toISOString();
-      setMessages((prev) => [...(prev ?? []), { id: `local-${Date.now()}`, role: 'user', content: question, sources: [], scope, created_at: now() }]);
+      setMessages((prev) => [...(prev ?? []), { id: `local-${Date.now()}`, role: 'user', content: options?.shown ?? question, sources: [], scope, created_at: now() }]);
       setPending({ question, text: '', sources: [] });
 
       let finished = false;
@@ -69,7 +88,10 @@ export function useChatThread(workspaceId: string | null, studyId?: string) {
           { id: `local-a-${Date.now()}`, role: 'assistant', content: `${partial}${suffix}`, sources: partialSources, scope, created_at: now() },
         ]);
       try {
-        for await (const event of streamChat(workspaceId, question, scope, controller.signal, studyId)) {
+        const events = transportRef.current
+          ? transportRef.current.stream(question, options?.extra, controller.signal)
+          : streamChat(workspaceId, question, scope, controller.signal, studyId);
+        for await (const event of events) {
           if (event.type === 'sources') {
             partialSources = event.sources;
             setPending((p) => (p ? { ...p, sources: event.sources } : p));
@@ -113,7 +135,8 @@ export function useChatThread(workspaceId: string | null, studyId?: string) {
   const clear = useCallback(async () => {
     if (!workspaceId) return;
     try {
-      await api.clearChat(workspaceId, studyId);
+      if (transportRef.current) await transportRef.current.clear();
+      else await api.clearChat(workspaceId, studyId);
       setMessages([]);
     } catch (err) {
       reportError(err);
@@ -129,6 +152,9 @@ export function ChatMessages({
   pending,
   empty,
   renderActions,
+  onPage,
+  compact = false,
+  waiting = 'Searching the papers…',
 }: {
   messages: ChatMessage[];
   pending: PendingAnswer | null;
@@ -136,6 +162,11 @@ export function ChatMessages({
   empty: ReactNode;
   /** Extra controls under an assistant answer (for example "Save to notes"). */
   renderActions?: (message: ChatMessage) => ReactNode;
+  /** Page references in answers become buttons that call this. */
+  onPage?: (page: number) => void;
+  /** For a narrow column: less padding around the messages. */
+  compact?: boolean;
+  waiting?: string;
 }) {
   const { openPaper } = useApp();
   const listRef = useRef<HTMLDivElement>(null);
@@ -161,21 +192,21 @@ export function ChatMessages({
       {messages.length === 0 && !pending ? (
         empty
       ) : (
-        <div className="page-x mx-auto w-full max-w-[1760px] space-y-5 py-5">
+        <div className={compact ? 'space-y-3 p-3' : 'page-x mx-auto w-full max-w-[1760px] space-y-5 py-5'}>
           {messages.map((m) => (
-            <MessageBubble key={m.id} message={m} onOpenPaper={openPaper} actions={m.role === 'assistant' ? renderActions?.(m) : undefined} />
+            <MessageBubble key={m.id} message={m} onOpenPaper={openPaper} onPage={onPage} wide={compact} actions={m.role === 'assistant' ? renderActions?.(m) : undefined} />
           ))}
           {pending && (
             <div className="flex flex-col items-start gap-2" aria-live="polite">
-              <div className="card w-full p-4">
+              <div className={`card w-full ${compact ? 'p-3' : 'p-4'}`}>
                 {pending.text ? (
-                  <Markdown sources={pending.sources} onOpenPaper={openPaper}>
+                  <Markdown sources={onPage && !pending.sources.length ? undefined : pending.sources} onOpenPaper={openPaper} onPage={onPage}>
                     {pending.text}
                   </Markdown>
                 ) : (
                   <div className="flex items-center gap-2 text-sm text-ink-2">
                     <Spinner size={15} className="text-accent" />
-                    {pending.sources.length > 0 ? `Reading ${pending.sources.length} passages…` : 'Searching the papers…'}
+                    {pending.sources.length > 0 ? `Reading ${pending.sources.length} passages…` : waiting}
                   </div>
                 )}
               </div>
@@ -190,18 +221,35 @@ export function ChatMessages({
 export function MessageBubble({
   message,
   onOpenPaper,
+  onPage,
+  wide = false,
   actions,
 }: {
   message: ChatMessage;
   onOpenPaper: (id: string) => void;
+  onPage?: (page: number) => void;
+  /** Let the reader's own messages use nearly the full width (narrow columns). */
+  wide?: boolean;
   actions?: ReactNode;
 }) {
   const [sourcesOpen, setSourcesOpen] = useState(false);
   if (message.role === 'user') {
+    // A question about a passage carries the passage in front of it, as quoted lines.
+    const lines = message.content.split('\n');
+    const quoted: string[] = [];
+    while (lines.length && lines[0].startsWith('>')) quoted.push(lines.shift()!.replace(/^>\s?/, ''));
+    const passage = quoted.filter((l) => l.trim()).join(' ').trim();
+    const where = passage.match(/\s*\((p\. \d+)\)$/);
     return (
       <div className="flex justify-end">
-        <div className="max-w-[75%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-brand px-4 py-2.5 text-[14px] leading-relaxed text-white dark:bg-brand-hover">
-          {message.content}
+        <div className={`${wide ? 'max-w-[92%]' : 'max-w-[75%]'} whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-brand px-4 py-2.5 text-[14px] leading-relaxed text-white dark:bg-brand-hover`}>
+          {passage && (
+            <span className="mb-1.5 block border-l-2 border-white/60 pl-2 text-[13px] italic leading-snug text-white/85">
+              {truncate(where ? passage.slice(0, where.index) : passage, 260)}
+              {where && <span className="not-italic"> · {where[1]}</span>}
+            </span>
+          )}
+          {(passage ? lines.join('\n').trim() : message.content)}
         </div>
       </div>
     );
@@ -210,8 +258,8 @@ export function MessageBubble({
   const cited = message.sources.filter((s) => new RegExp(`\\[[^\\]]*\\b${s.n}\\b[^\\]]*\\]`).test(message.content));
   const sources = cited.length > 0 ? cited : message.sources;
   return (
-    <div className="card p-4">
-      <Markdown sources={message.sources} onOpenPaper={onOpenPaper}>
+    <div className={`card ${wide ? 'p-3' : 'p-4'}`}>
+      <Markdown sources={onPage && !message.sources.length ? undefined : message.sources} onOpenPaper={onOpenPaper} onPage={onPage}>
         {message.content}
       </Markdown>
       {(sources.length > 0 || actions) && (
@@ -270,7 +318,10 @@ export function ChatComposer({
   placeholder,
   toolbar,
   error,
+  compact = false,
 }: {
+  /** For a narrow column: less padding around the box. */
+  compact?: boolean;
   inputId: string;
   value: string;
   onChange: (next: string) => void;
@@ -307,7 +358,7 @@ export function ChatComposer({
 
   return (
     <div className="shrink-0 border-t border-line bg-surface" style={{ paddingBottom: 'var(--sab)' }}>
-      <form onSubmit={onSubmit} className="page-x mx-auto w-full max-w-[1760px] py-2.5">
+      <form onSubmit={onSubmit} className={compact ? 'w-full p-2.5' : 'page-x mx-auto w-full max-w-[1760px] py-2.5'}>
         {error && (
           <div className="mb-2">
             <InlineError message={error} />

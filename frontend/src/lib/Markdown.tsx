@@ -9,6 +9,7 @@ import { Popover } from './ui';
 
 const PROTECTED = /(```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|\$[^$\n]+\$)/g;
 const CITE_PREFIX = '#ros-cite-';
+const PAGE_PREFIX = '#ros-page-';
 
 /**
  * Normalises model output before it reaches the Markdown parser:
@@ -16,14 +17,16 @@ const CITE_PREFIX = '#ros-cite-';
  *  - [3] / [1, 4] citation markers become links the renderer turns into chips
  * Code spans and math are left untouched.
  */
-export function prepareMarkdown(text: string, citations: boolean): string {
+export function prepareMarkdown(text: string, citations: boolean, pages = false): string {
   let src = text.replace(/\\\[([\s\S]+?)\\\]/g, (_m, body: string) => `\n$$\n${body.trim()}\n$$\n`);
   src = src.replace(/\\\(([\s\S]+?)\\\)/g, (_m, body: string) => `$${body.trim()}$`);
-  if (!citations) return src;
+  if (!citations && !pages) return src;
   return src
     .split(PROTECTED)
     .map((part, i) => {
       if (i % 2 === 1) return part;
+      if (pages) part = part.replace(/\bpp?\.\s?(\d{1,4})(?:\s?[-–]\s?\d{1,4})?/g, (m, n: string) => `[${m}](${PAGE_PREFIX}${n})`);
+      if (!citations) return part;
       return part.replace(/\[(\d{1,3}(?:\s*[,;]\s*\d{1,3})*)\](?!\()/g, (_m, nums: string) =>
         nums
           .split(/\s*[,;]\s*/)
@@ -97,11 +100,13 @@ interface MarkdownProps {
   /** When given, [n] markers become interactive citation chips. */
   sources?: ChatSource[];
   onOpenPaper?: (paperId: string) => void;
+  /** When given, page references like "p. 4" become buttons that call this with the page number. */
+  onPage?: (page: number) => void;
   className?: string;
 }
 
-function MarkdownImpl({ children, sources, onOpenPaper, className = '' }: MarkdownProps) {
-  const text = useMemo(() => prepareMarkdown(children, sources !== undefined), [children, sources]);
+function MarkdownImpl({ children, sources, onOpenPaper, onPage, className = '' }: MarkdownProps) {
+  const text = useMemo(() => prepareMarkdown(children, sources !== undefined, onPage !== undefined), [children, sources, onPage]);
   const byNumber = useMemo(() => {
     const map = new Map<number, ChatSource>();
     for (const s of sources ?? []) map.set(s.n, s);
@@ -115,6 +120,14 @@ function MarkdownImpl({ children, sources, onOpenPaper, className = '' }: Markdo
           const n = Number(href.slice(CITE_PREFIX.length));
           return <CitationChip n={n} source={byNumber.get(n)} onOpenPaper={onOpenPaper} />;
         }
+        if (href && href.startsWith(PAGE_PREFIX) && onPage) {
+          const page = Number(href.slice(PAGE_PREFIX.length));
+          return (
+            <button type="button" className="rounded bg-surface-alt px-1 font-semibold text-link hover:underline" onClick={() => onPage(page)}>
+              {kids as ReactNode}
+            </button>
+          );
+        }
         return (
           <a href={href} target="_blank" rel="noopener noreferrer">
             {kids as ReactNode}
@@ -122,7 +135,7 @@ function MarkdownImpl({ children, sources, onOpenPaper, className = '' }: Markdo
         );
       },
     }),
-    [byNumber, onOpenPaper],
+    [byNumber, onOpenPaper, onPage],
   );
 
   return (

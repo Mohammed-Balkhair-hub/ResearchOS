@@ -32,7 +32,7 @@ BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from core import config, frontier_view, graph_auditor, merge, pairing, pdf_extractor, pipeline, study, synthesis_agents, watch  # noqa: E402
+from core import config, frontier_view, graph_auditor, merge, pairing, pdf_extractor, pipeline, reader, study, synthesis_agents, watch  # noqa: E402
 from core.db import Database, new_id, now_iso  # noqa: E402
 from core.discovery import Sources, SourceUnavailable  # noqa: E402
 from core.llm_client import LLMClient, LLMError  # noqa: E402
@@ -210,6 +210,36 @@ class ColumnsBody(BaseModel):
 class ChatBody(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
     scope: ChatScope = Field(default_factory=ChatScope)
+    study_id: str | None = None
+
+
+class AnnotationsBody(BaseModel):
+    items: list[dict] = Field(min_length=1, max_length=500)
+
+
+class AnnotationPatch(BaseModel):
+    color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+    note: str | None = Field(default=None, max_length=20_000)
+
+
+class AnnotationIds(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=2000)
+
+
+class GuideBody(BaseModel):
+    study_id: str | None = None
+
+
+class ReadingPatch(BaseModel):
+    status: Literal["todo", "reading", "done"] | None = None
+    note: str | None = Field(default=None, max_length=400_000)
+    step: int | None = Field(default=None, ge=0, le=3)
+
+
+class ReaderChatBody(BaseModel):
+    message: str = Field(min_length=1, max_length=8000)
+    page: int = Field(default=1, ge=1, le=5000)
+    quote: str = Field(default="", max_length=6000)
     study_id: str | None = None
 
 
@@ -809,6 +839,181 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
         async def events():
             try:
                 async for event in synthesis_agents.chat_stream(llm(), db(), wid, body.message.strip(), body.scope, body.study_id):
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            except Exception as exc:  # the response has started; report in-band
+                traceback.print_exc()
+                yield f"data: {json.dumps({'type': 'error', 'message': f'{type(exc).__name__}: {exc}'})}\n\n"
+            app.state.hub.publish(wid, {"type": "cost", "total_usd": db().workspace_cost(wid)})
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+    # ── the reading room ──────────────────────────────────────────────────
+
+    background: set[asyncio.Task] = set()  # keeps work started by a request alive after the request has answered
+
+    def reader_paper(wid: str, pid: str) -> dict:
+        ws_or_404(wid)
+        paper = db().workspace_paper(wid, pid)
+        if not paper:
+            raise HTTPException(404, "Paper not found in this workspace.")
+        return paper
+
+    async def reader_out(wid: str, pid: str, study_id: str | None = None) -> dict:
+        paper = reader_paper(wid, pid)
+        out = reader.view(db(), wid, paper, db().get_study(wid, study_id) if study_id else None)
+        text = await asyncio.to_thread(reader.paper_text, pid) if out["has_pdf"] else None
+        out["pages"] = [{"w": round(p.width, 2), "h": round(p.height, 2)} for p in text.pages] if text else []
+        out["has_text"] = bool(text and sum(len(p.words) for p in text.pages) > 200)
+        out["guide_state"] = reader.guide_state(pid)
+        return out
+
+    def reading_changed(wid: str, pid: str) -> None:
+        """Reading status and notes show on every plan that holds the paper."""
+        for held in db().studies_holding(pid):
+            app.state.hub.publish(held["workspace_id"], {"type": "study_updated", "id": held["study_id"]})
+
+    @app.get("/api/workspaces/{wid}/papers/{pid}/reader")
+    async def get_reader(wid: str, pid: str, study_id: str | None = None) -> dict:
+        return await reader_out(wid, pid, study_id)
+
+    @app.get("/api/workspaces/{wid}/papers/{pid}/pdf")
+    async def get_pdf(wid: str, pid: str) -> FileResponse:
+        reader_paper(wid, pid)
+        path = reader.pdf_file(pid)
+        if path is None:
+            raise HTTPException(404, "There is no PDF for this paper yet.")
+        return FileResponse(path, media_type="application/pdf", headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.post("/api/workspaces/{wid}/papers/{pid}/pdf/fetch")
+    async def fetch_pdf(wid: str, pid: str, study_id: str | None = None) -> dict:
+        """Get the PDF of one paper now, for reading, without waiting for a build to reach it."""
+        paper = reader_paper(wid, pid)
+        if reader.pdf_file(pid) is None:
+            sources = Sources()
+            try:
+                path = await pdf_extractor.download_pdf(sources.http, paper)
+            finally:
+                await sources.aclose()
+            if path is None:
+                raise HTTPException(404, "No freely available PDF was found for this paper. If you have the file, attach it here.")
+            if paper["pdf_status"] != "parsed":
+                # Reading can start at once. Parsing the text for the matrix and the workspace chat takes
+                # longer and goes on behind.
+                async def index() -> None:
+                    try:
+                        await pdf_extractor.index_pdf(db(), pid, path, config.load_settings().pdf_parser)
+                        app.state.hub.publish(wid, {"type": "graph_updated"})
+                    except Exception:
+                        traceback.print_exc()
+
+                task = asyncio.get_running_loop().create_task(index())
+                background.add(task)
+                task.add_done_callback(background.discard)
+        return await reader_out(wid, pid, study_id)
+
+    @app.get("/api/workspaces/{wid}/papers/{pid}/reader/words")
+    async def reader_words(wid: str, pid: str, page: int) -> list[list]:
+        reader_paper(wid, pid)
+        text = await asyncio.to_thread(reader.paper_text, pid)
+        if text is None:
+            raise HTTPException(404, "There is no PDF for this paper yet.")
+        return reader.page_words(text, page)
+
+    @app.post("/api/workspaces/{wid}/papers/{pid}/reader/annotations")
+    async def add_annotations(wid: str, pid: str, body: AnnotationsBody) -> list[dict]:
+        reader_paper(wid, pid)
+        try:
+            items = [reader.clean_annotation(item) for item in body.items]
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return db().add_annotations(pid, items)
+
+    @app.patch("/api/workspaces/{wid}/papers/{pid}/reader/annotations/{aid}")
+    async def patch_annotation(wid: str, pid: str, aid: str, body: AnnotationPatch) -> dict:
+        reader_paper(wid, pid)
+        updated = db().update_annotation(pid, aid, color=body.color, note=body.note)
+        if updated is None:
+            raise HTTPException(404, "That mark is no longer on the paper.")
+        return updated
+
+    @app.post("/api/workspaces/{wid}/papers/{pid}/reader/annotations/delete", status_code=204)
+    async def delete_annotations(wid: str, pid: str, body: AnnotationIds) -> Response:
+        reader_paper(wid, pid)
+        db().delete_annotations(pid, ids=body.ids)
+        return Response(status_code=204)
+
+    @app.post("/api/workspaces/{wid}/papers/{pid}/reader/guide")
+    async def start_reading_guide(wid: str, pid: str, body: GuideBody) -> dict:
+        """Mark the paper for three reading passes. Runs beside any job the workspace has going."""
+        reader_paper(wid, pid)
+        if not llm().ready():
+            raise HTTPException(400, "Marking a paper needs an LLM API key. Add one in Settings.")
+        if reader.pdf_file(pid) is None:
+            raise HTTPException(409, "This paper has no PDF to mark.")
+        if body.study_id and not db().get_study(wid, body.study_id):
+            raise HTTPException(404, "Study not found.")
+        sources = Sources()
+        ctx = adhoc_context(wid, sources)
+
+        def done() -> None:
+            asyncio.get_running_loop().create_task(sources.aclose())
+            app.state.hub.publish(wid, {"type": "cost", "total_usd": db().workspace_cost(wid)})
+
+        reader.start_guide(ctx, pid, body.study_id, done)
+        return reader.guide_state(pid)
+
+    @app.delete("/api/workspaces/{wid}/papers/{pid}/reader/guide")
+    async def remove_reading_guide(wid: str, pid: str, study_id: str | None = None) -> dict:
+        reader_paper(wid, pid)
+        db().delete_annotations(pid, source="guide")
+        db().execute("DELETE FROM reading_guides WHERE paper_id=?", (pid,))
+        return await reader_out(wid, pid, study_id)
+
+    @app.patch("/api/workspaces/{wid}/papers/{pid}/reader/progress")
+    async def patch_reading(wid: str, pid: str, body: ReadingPatch) -> dict:
+        reader_paper(wid, pid)
+        db().set_reading(pid, status=body.status, note=body.note, step=body.step)
+        reading_changed(wid, pid)
+        current = db().reading(pid)
+        return {"status": current["status"], "note": current["note"], "step": current["step"]}
+
+    @app.get("/api/workspaces/{wid}/papers/{pid}/reader/marks")
+    async def reader_marks(wid: str, pid: str) -> dict:
+        """The reader's own highlights and notes as Markdown, to paste into the paper's notes."""
+        reader_paper(wid, pid)
+        return {"markdown": reader.marks_as_notes(db(), pid)}
+
+    @app.get("/api/workspaces/{wid}/papers/{pid}/reader/export")
+    async def export_annotated(wid: str, pid: str) -> Response:
+        paper = reader_paper(wid, pid)
+        data = await asyncio.to_thread(reader.annotated_pdf, db(), pid)
+        if data is None:
+            raise HTTPException(404, "There is no PDF for this paper yet.")
+        name = re.sub(r"[^A-Za-z0-9]+", "-", paper["title"] or "paper").strip("-")[:70] or "paper"
+        return Response(data, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}-annotated.pdf"'})
+
+    @app.get("/api/workspaces/{wid}/papers/{pid}/reader/chat")
+    async def get_reader_chat(wid: str, pid: str) -> list[dict]:
+        reader_paper(wid, pid)
+        return db().chat_messages(wid, reader.thread_of(pid))
+
+    @app.delete("/api/workspaces/{wid}/papers/{pid}/reader/chat", status_code=204)
+    async def clear_reader_chat(wid: str, pid: str) -> Response:
+        reader_paper(wid, pid)
+        db().clear_chat(wid, reader.thread_of(pid))
+        return Response(status_code=204)
+
+    @app.post("/api/workspaces/{wid}/papers/{pid}/reader/chat")
+    async def post_reader_chat(wid: str, pid: str, body: ReaderChatBody) -> StreamingResponse:
+        paper = reader_paper(wid, pid)
+        if not llm().ready():
+            raise HTTPException(400, "The tutor needs an LLM API key. Add one in Settings.")
+
+        async def events():
+            try:
+                async for event in reader.chat_stream(llm(), db(), wid, paper, body.message.strip(), page=body.page, quote=body.quote,
+                                                      study_id=body.study_id):
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             except Exception as exc:  # the response has started; report in-band
                 traceback.print_exc()

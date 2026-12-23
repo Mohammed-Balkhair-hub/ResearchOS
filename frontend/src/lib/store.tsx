@@ -96,6 +96,10 @@ interface AppContextValue {
   setTab: (tab: TabId) => void;
   selectedPaperId: string | null;
   openPaper: (id: string | null) => void;
+  /** The reading room: a paper's PDF with marks, a guide and a tutor. `studyId` when opened from a study. */
+  reader: { paperId: string; studyId: string | null } | null;
+  openReader: (paperId: string, studyId?: string | null) => void;
+  closeReader: () => void;
   /** The study shown in the Frontier tab; null shows the section list. */
   openStudyId: string | null;
   openStudy: (id: string | null) => void;
@@ -526,6 +530,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [reportError, toast]);
 
   const openPaper = useCallback((id: string | null) => setSelectedPaperId(id), []);
+  const [reader, setReader] = useState<{ paperId: string; studyId: string | null } | null>(null);
+  const openReader = useCallback((paperId: string, studyId: string | null = null) => setReader({ paperId, studyId }), []);
+  const closeReader = useCallback(() => setReader(null), []);
+  // A paper is read inside one workspace: leaving the workspace closes it.
+  useEffect(() => setReader(null), [currentId]);
   const openStudy = useCallback(
     (id: string | null) => {
       setOpenStudyId(id);
@@ -569,6 +578,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setTab,
       selectedPaperId,
       openPaper,
+      reader,
+      openReader,
+      closeReader,
       openStudyId,
       openStudy,
       settingsOpen,
@@ -613,6 +625,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setTab,
       selectedPaperId,
       openPaper,
+      reader,
+      openReader,
+      closeReader,
       openStudyId,
       openStudy,
       settingsOpen,

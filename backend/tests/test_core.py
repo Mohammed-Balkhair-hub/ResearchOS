@@ -23,7 +23,7 @@ sys.path.insert(0, str(BACKEND / "tests"))
 _tmp = tempfile.mkdtemp(prefix="researchos-test-")
 os.environ["RESEARCHOS_DATA_DIR"] = _tmp
 
-from core import config, frontier, frontier_view, graph_auditor, ideas, merge, pairing, pdf_extractor, pipeline, query_builder, study, watch  # noqa: E402
+from core import config, frontier, frontier_view, graph_auditor, ideas, merge, pairing, pdf_extractor, pipeline, query_builder, reader, study, watch  # noqa: E402
 from core.db import Database  # noqa: E402
 from core.llm_client import LLMClient, LLMError, _Reply, extract_json  # noqa: E402
 from core.runtime import RunContext  # noqa: E402
@@ -1360,9 +1360,9 @@ def test_what_the_reader_did_with_a_paper_follows_it_into_every_study_and_worksp
     twin = db.upsert_paper(PaperRecord(title="The same work under an earlier title, before the two were linked", year=2024, doi="10.1/twin"))
     db.set_reading(twin, status="done", note="Read the preprint.")
     db._merge_papers(paper, twin)
-    assert db.reading(paper) | {"updated_at": None} == {"status": "done", "updated_at": None,
+    assert db.reading(paper) | {"updated_at": None} == {"status": "done", "updated_at": None, "step": 0,
                                                          "note": "The ablation in section 4 is the part to reuse.\n\nAlso check appendix B.\n\n---\n\nRead the preprint."}
-    assert db.reading(twin) == {"status": "todo", "note": "", "updated_at": None}
+    assert db.reading(twin) == {"status": "todo", "note": "", "step": 0, "updated_at": None}
 
     # A library from before this: status and notes were kept per study. Opening it folds them into the paper's record:
     # the furthest status counts, and notes from different studies are joined under the study they came from.
@@ -1442,6 +1442,156 @@ def test_a_study_can_cover_a_gap_a_sub_problem_or_the_whole_field(db):
     llm.ready = lambda: False
     asyncio.run(pipeline.run_study_plan(ctx, {"study_id": bare, "skip_extract": True}))
     assert len(db.study_papers(bare)) >= 3 and "without a model" in study.study_out(db, wid, bare)["plan_rationale"]
+
+
+_PAPER_PAGES = [
+    ("Sparse dictionaries that do not split their features\n\n"
+     "Abstract. Sparse autoencoders are widely used to find interpretable features, but a feature learned at one dictionary size "
+     "often splits into several when the dictionary grows, which makes any circuit built on it unstable. We introduce a nested "
+     "training objective that ties each small dictionary to a prefix of a larger one. Across four language models the fraction of "
+     "features that split falls from 41 percent to 9 percent while reconstruction error is unchanged. We conclude that feature "
+     "splitting is an artefact of how dictionaries are trained and not a property of the representations themselves."),
+    ("2 Method\n\n"
+     "We train a single encoder whose first k latents must reconstruct the activation on their own, for every k in a fixed ladder "
+     "of sizes. The loss is the sum of the reconstruction errors over the ladder, so that a small dictionary is always a prefix of "
+     "the larger one. We define a feature as split when its nearest neighbours in the larger dictionary together cover its "
+     "activations. All experiments use residual stream activations at the middle layer of each model, the same token budget, and "
+     "the standard top-k baseline. Figure 2: the fraction of split features as the dictionary grows, for the baseline and for "
+     "the nested objective."),
+    ("5 Limitations\n\n"
+     "Our analysis assumes that a feature is well described by its top activating examples, which may not hold for features "
+     "that fire weakly on many inputs. The evaluation covers language models only and a single layer in each, so we cannot say "
+     "whether the result transfers to vision models or to other depths. Splitting was measured with one similarity threshold and "
+     "the numbers move when it changes. Whether nested dictionaries also make downstream circuits more stable is left open.\n\n"
+     "References\n\n"
+     "[1] A. Author. A study of dictionary learning that nobody should ever highlight in a reading guide. 2023.\n"
+     "[2] B. Writer. Another reference with enough words in it to be found if someone went looking for it. 2024."),
+]
+
+
+def _write_pdf(path: Path, pages: list[str] = _PAPER_PAGES) -> None:
+    import pymupdf
+
+    doc = pymupdf.open()
+    for body in pages:
+        page = doc.new_page(width=595, height=842)
+        y = 72.0
+        for block in body.split("\n\n"):
+            used = page.insert_textbox(pymupdf.Rect(72, y, 523, 800), block, fontsize=11, fontname="helv")
+            y = 800 - used + 14 if used >= 0 else y + 60
+    doc.save(path)
+    doc.close()
+
+
+def test_a_paper_is_marked_for_three_passes_and_every_mark_is_a_passage_that_is_really_there(db):
+    wid = db.create_workspace("W", "sparse autoencoders", "", {})
+    pid = db.upsert_paper(PaperRecord(title="Sparse dictionaries that do not split their features", year=2025, doi="10.1/nested",
+                                      authors=["Ada Reader"], abstract="A nested objective."))
+    db.add_to_workspace(wid, pid, "manual", "manual", False, "test")
+    sid = study.create(db, wid, None, "Features split when the dictionary grows", None)
+    db.add_study_paper(sid, pid, why="It names the cause of splitting.")
+    _write_pdf(config.pdf_dir() / f"{pid}.pdf")
+
+    # The PDF's own words, where they sit, and where the reference list begins.
+    text = reader.paper_text(pid)
+    assert len(text.pages) == 3 and text.references_at and text.references_at[0] == 2
+    first = text.pages[0]
+    assert all(0 <= w[0] < w[2] <= 1 and 0 <= w[1] < w[3] <= 1 for w in first.words)
+    assert reader.page_words(text, 1)[0][4] == "Sparse" and reader.page_words(text, 9) == []
+    body, truncated = reader.body_pages(text, reader.GUIDE_CHARS)
+    assert [n for n, _ in body] == [1, 2, 3] and not truncated and "nobody should ever highlight" not in body[2][1]
+
+    # A quotation is found whatever the line breaks did to it, on the page it is on, not the page it was said to be on.
+    found = reader.locate(text, "the fraction of features   that split falls from 41 percent to 9 percent", 3)
+    assert found["page"] == 1 and len(found["rects"]) >= 1 and found["quote"].startswith("the fraction of features that split")
+    assert all(0 < r[2] <= 1 and 0 < r[3] < 0.05 for r in found["rects"])  # one thin box per line of text
+    two_lines = reader.locate(text, "We train a single encoder whose first k latents must reconstruct the activation on their own, for every k in a fixed ladder", 2)
+    assert two_lines["page"] == 2 and len(two_lines["rects"]) == 2
+    assert reader.locate(text, "a sentence the authors never wrote anywhere in this paper", 1) is None
+    assert reader.locate(text, "A study of dictionary learning that nobody should ever highlight in a reading guide", 3) is None  # the reference list
+    assert reader.locate(text, "too short", 1) is None
+
+    # The guide: marks for three passes, each a passage that is really in the PDF, in that pass's colour.
+    llm = FakeLLM(db)
+    ctx, _ = _ctx(db, llm, FakeSources(), wid, "build")
+    db.add_annotations(pid, [reader.clean_annotation({"kind": "highlight", "page": 1, "color": "#3B9BF5", "quote": "mine",
+                                                      "data": {"rects": [[0.1, 0.1, 0.3, 0.02]]}})])
+    guide = asyncio.run(reader.build_guide(ctx, pid, sid))
+    assert "It names the cause of splitting." in llm.prompts["reader_guide"] and "Features split when the dictionary grows" in llm.prompts["reader_guide"]
+    assert "nobody should ever highlight" not in llm.prompts["reader_guide"]
+    marks = db.annotations(pid, source="guide")
+    assert guide["asked"] == 15 and guide["placed"] == len(marks) == 13  # the invented passage and the repeat are gone; the unknown kind never arrived
+    assert {m["step"] for m in marks} == {1, 2, 3} and guide["counts"] == {"1": 4, "2": 5, "3": 4}
+    assert all(m["color"] == reader.STEP_COLOR[m["step"]] and reader.KIND_STEP[m["label"]] == m["step"] for m in marks)
+    for m in marks:
+        page = text.pages[m["page"] - 1]
+        assert reader._norm(m["quote"]) in page.stream and m["data"]["rects"] and m["note"].startswith("Stub")
+    assert guide["five"]["category"].startswith("Stub") and guide["checks"]["3"] == ["Stub: what does it assume?"]
+    assert guide["focus"] == {"study_id": sid, "title": db.get_study(wid, sid)["title"]}
+    assert db.reading_guide(pid)["placed"] == 13
+
+    # Marking again replaces the guide's marks and leaves the reader's own alone.
+    asyncio.run(reader.build_guide(ctx, pid, None))
+    assert len(db.annotations(pid, source="guide")) == 13 and [a["quote"] for a in db.annotations(pid, source="user")] == ["mine"]
+
+    # A paper with no PDF, or a PDF with no text, is refused with a reason.
+    bare = db.upsert_paper(PaperRecord(title="A paper with no file at all behind its record", year=2025, doi="10.1/bare"))
+    with pytest.raises(ValueError, match="no PDF"):
+        asyncio.run(reader.build_guide(ctx, bare, None))
+    _write_pdf(config.pdf_dir() / f"{bare}.pdf", ["Scanned page."] * 8)
+    with pytest.raises(ValueError, match="no text"):
+        asyncio.run(reader.build_guide(ctx, bare, None))
+
+    # The tutor is told the page the reader is on and the passage they point at; the thread is the paper's own.
+    paper = db.get_paper(pid)
+
+    async def ask() -> list[dict]:
+        return [e async for e in reader.chat_stream(llm, db, wid, paper, "What does this mean?", page=2,
+                                                    quote="a small dictionary is always a prefix of the larger one", study_id=sid)]
+
+    events = asyncio.run(ask())
+    assert events[0]["type"] == "sources" and events[-1]["type"] == "done"
+    thread = db.chat_messages(wid, reader.thread_of(pid))
+    assert [m["role"] for m in thread] == ["user", "assistant"] and thread[0]["content"].startswith("> a small dictionary is always a prefix")
+    assert "(p. 2)" in thread[0]["content"] and db.chat_messages(wid) == [] and db.chat_messages(wid, sid) == []
+    sent = [p for p in llm.calls if p == "reader_tutor"]
+    assert len(sent) == 1
+
+    # What the reader drew and marked goes into the PDF as standard annotations another program can show.
+    db.add_annotations(pid, [
+        reader.clean_annotation({"kind": "ink", "page": 2, "color": "#E03131", "data": {"pts": [0.2, 0.2, 0.25, 0.22, 0.3, 0.2], "w": 0.004}}),
+        reader.clean_annotation({"kind": "note", "page": 3, "data": {"x": 0.8, "y": 0.1}, "note": "Check the threshold."}),
+    ])
+    import pymupdf
+
+    with pymupdf.open(stream=reader.annotated_pdf(db, pid), filetype="pdf") as out:
+        kinds = [a.type[1] for page in out for a in page.annots()]
+        assert kinds.count("Highlight") == 14 and kinds.count("Ink") == 1 and kinds.count("Text") == 1
+        notes = [a.info["content"] for a in out[2].annots()]
+        assert "Check the threshold." in notes and any(n.startswith("Pass 3: ") for n in notes)
+    assert reader.marks_as_notes(db, pid) == "- “mine” (p. 1)\n- Note on p. 3: Check the threshold."
+
+    # What a device sends is checked before it is kept.
+    with pytest.raises(ValueError):
+        reader.clean_annotation({"kind": "stamp", "page": 1})
+    with pytest.raises(ValueError):
+        reader.clean_annotation({"kind": "highlight", "page": 0, "data": {"rects": [[0, 0, 1, 1]]}})
+    with pytest.raises(ValueError):
+        reader.clean_annotation({"kind": "ink", "page": 1, "data": {"pts": [0.1]}})
+    cleaned = reader.clean_annotation({"kind": "ink", "page": 1, "color": "red; drop", "id": "x", "data": {"pts": [0.1, 0.2, 9, -9], "w": 5, "tool": "marker"}})
+    assert cleaned["color"] == reader.INK_COLORS[0] and cleaned["id"] is None and cleaned["data"] == {"pts": [0.1, 0.2, 1.5, -0.5], "w": 0.05, "tool": "marker"}
+
+    # Two records that turn out to be one paper: the marks, the guide, the pass reached and the conversation follow the kept one.
+    db.set_reading(pid, status="reading", step=2)
+    twin = db.upsert_paper(PaperRecord(title="Sparse dictionaries that do not split their features (preprint record)", year=2025, arxiv_id="2501.00001"))
+    kept = db.upsert_paper(PaperRecord(title="Sparse dictionaries that do not split their features", year=2025, doi="10.1/nested", arxiv_id="2501.00001"))
+    survivor = kept if db.get_paper(kept) else twin
+    gone = pid if survivor != pid else twin
+    if gone == pid:  # whichever record was kept, nothing the reader did is lost
+        assert len(db.annotations(survivor)) == 16 and db.reading_guide(survivor) and db.reading(survivor)["step"] == 2
+        assert len(db.chat_messages(wid, reader.thread_of(survivor))) == 2
+    else:
+        assert len(db.annotations(pid)) == 16 and db.reading(pid)["step"] == 2
 
 
 def test_workspaces_merge_into_a_new_one_with_each_paper_once_and_the_sources_left_alone(db):
@@ -1792,6 +1942,63 @@ def test_study_routes_matrix_editing_and_exports_over_http():
         row = c.patch(f"{base}/matrix/{pid}", json={"method": "Message passing", "datasets": ["QM9", " "], "custom": {"note": "x"}}).json()
         assert row["source"] == "manual" and row["edited"] and row["datasets"] == ["QM9"] and row["custom"] == {"note": "x"}
         assert c.get(f"{base}/matrix").json()["rows"][0]["method"] == "Message passing"
+
+        # The reading room: the PDF, the words on a page, marks, the pass reached, the guide and the tutor.
+        rbase = f"{base}/papers/{pid}"
+        room = c.get(f"{rbase}/reader?study_id={st['id']}").json()
+        assert not room["has_pdf"] and room["pages"] == [] and room["annotations"] == [] and room["guide"] is None
+        assert room["study"]["gap"].startswith("Message passing") and [p["step"] for p in room["passes"]] == [1, 2, 3]
+        assert len({p["color"] for p in room["passes"]} | set(room["user_colors"])) == 6  # a pass colour is never the reader's own
+        assert c.get(f"{rbase}/pdf").status_code == 404 and c.get(f"{rbase}/reader/words?page=1").status_code == 404
+        assert c.post(f"{rbase}/reader/guide", json={}).status_code == 400  # no key in this test server
+        _write_pdf(config.pdf_dir() / f"{pid}.pdf")
+        room = c.get(f"{rbase}/reader").json()
+        assert room["has_pdf"] and room["has_text"] and [round(p["w"]) for p in room["pages"]] == [595, 595, 595] and room["study"] is None
+        pdf = c.get(f"{rbase}/pdf")
+        assert pdf.status_code == 200 and pdf.headers["content-type"] == "application/pdf" and pdf.content.startswith(b"%PDF")
+        words = c.get(f"{rbase}/reader/words?page=2").json()
+        assert words[0][4] == "2" and words[1][4] == "Method" and len(words[0]) == 6
+        made = c.post(f"{rbase}/reader/annotations", json={"items": [
+            {"id": "aclient0001", "kind": "highlight", "page": 2, "color": "#9B6DF2", "quote": "a single encoder", "data": {"rects": [[0.1, 0.2, 0.3, 0.02]]}},
+            {"kind": "ink", "page": 1, "color": "#1F2933", "data": {"pts": [0.1, 0.1, 0.2, 0.2], "w": 0.003}}]}).json()
+        assert [a["id"] for a in made][0] == "aclient0001" and made[1]["id"].startswith("a") and made[1]["kind"] == "ink"
+        assert c.post(f"{rbase}/reader/annotations", json={"items": [{"kind": "highlight", "page": 1, "data": {}}]}).status_code == 422
+        noted = c.patch(f"{rbase}/reader/annotations/aclient0001", json={"note": "The key design choice.", "color": "#FF8A1F"}).json()
+        assert noted["note"] == "The key design choice." and noted["color"] == "#FF8A1F" and noted["quote"] == "a single encoder"
+        assert c.patch(f"{rbase}/reader/annotations/aclient0001", json={"color": "orange"}).status_code == 422
+        assert c.patch(f"{rbase}/reader/annotations/anothing00", json={"note": "x"}).status_code == 404
+        assert c.get(f"{rbase}/reader/marks").json()["markdown"] == "- “a single encoder” (p. 2)\n  - The key design choice."
+        assert c.post(f"{rbase}/reader/annotations/delete", json={"ids": [made[1]["id"]]}).status_code == 204
+        assert [a["id"] for a in c.get(f"{rbase}/reader").json()["annotations"]] == ["aclient0001"]
+        exported = c.get(f"{rbase}/reader/export")
+        assert exported.status_code == 200 and exported.content.startswith(b"%PDF") and "annotated.pdf" in exported.headers["content-disposition"]
+        # Finishing a pass is the paper's own record: the study's plan shows it too.
+        assert c.patch(f"{rbase}/reader/progress", json={"step": 1, "status": "reading"}).json() == {"status": "reading", "note": "Read section 3.", "step": 1}
+        assert c.patch(f"{rbase}/reader/progress", json={"step": 4}).status_code == 422
+        assert c.get(sbase).json()["papers"][0]["status"] == "reading"
+        from fake_llm import FakeLLM as _Fake
+
+        real_llm, c.app.state.llm = c.app.state.llm, _Fake(db)
+        try:
+            assert c.post(f"{rbase}/reader/guide", json={"study_id": "nope"}).status_code == 404
+            c.post(f"{rbase}/reader/guide", json={"study_id": st["id"]})
+            for _ in range(100):
+                room = c.get(f"{rbase}/reader").json()
+                if not room["guide_state"]["running"]:
+                    break
+            assert room["guide_state"]["error"] is None and room["guide"]["placed"] == 13
+            assert len([a for a in room["annotations"] if a["source"] == "guide"]) == 13
+            stream = c.post(f"{rbase}/reader/chat", json={"message": "Explain this.", "page": 2, "quote": "a single encoder"})
+            assert stream.status_code == 200 and '"type": "done"' in stream.text
+            thread = c.get(f"{rbase}/reader/chat").json()
+            assert [m["role"] for m in thread] == ["user", "assistant"] and thread[0]["content"].startswith("> a single encoder")
+            assert c.get(f"{base}/chat?study_id={st['id']}").json() == []  # the study's own conversation is a different one
+            assert c.delete(f"{rbase}/reader/chat").status_code == 204 and c.get(f"{rbase}/reader/chat").json() == []
+            cleared = c.delete(f"{rbase}/reader/guide").json()
+            assert cleared["guide"] is None and [a["id"] for a in cleared["annotations"]] == ["aclient0001"]
+        finally:
+            c.app.state.llm = real_llm
+        assert c.get(f"{base}/papers/nope/reader").status_code == 404
 
         pack = c.get(f"{sbase}/context?detail=compact").json()
         assert "Long-range GNNs" in pack["markdown"] and "Message passing" in pack["markdown"] and "Read section 3." in pack["markdown"]

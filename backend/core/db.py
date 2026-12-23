@@ -95,6 +95,13 @@ CREATE TABLE IF NOT EXISTS study_papers (
 );
 -- What the reader has done with a paper: one record per paper, shared by every study and workspace that holds it.
 CREATE TABLE IF NOT EXISTS reading (paper_id TEXT PRIMARY KEY, status TEXT DEFAULT 'todo', note TEXT DEFAULT '', updated_at TEXT);
+CREATE TABLE IF NOT EXISTS annotations (
+    id TEXT PRIMARY KEY, paper_id TEXT NOT NULL, page INTEGER NOT NULL, kind TEXT NOT NULL, source TEXT DEFAULT 'user',
+    step INTEGER DEFAULT 0, label TEXT DEFAULT '', color TEXT DEFAULT '', data TEXT DEFAULT '{}', quote TEXT DEFAULT '',
+    note TEXT DEFAULT '', created_at TEXT, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_annotations_paper ON annotations(paper_id, page);
+CREATE TABLE IF NOT EXISTS reading_guides (paper_id TEXT PRIMARY KEY, data TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS subproblems (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, position INTEGER DEFAULT 0, created_at TEXT);
 CREATE TABLE IF NOT EXISTS critiques (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS ideas (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, created_at TEXT);
@@ -152,6 +159,8 @@ class Database:
         if "study_id" not in columns:
             self._conn.execute("ALTER TABLE chat_messages ADD COLUMN study_id TEXT")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_thread ON chat_messages(workspace_id, study_id)")
+        if "step" not in {row[1] for row in self._conn.execute("PRAGMA table_info(reading)")}:
+            self._conn.execute("ALTER TABLE reading ADD COLUMN step INTEGER DEFAULT 0")
         if int(self._conn.execute("PRAGMA user_version").fetchone()[0]) < 1:
             self._reading_from_studies()
             self._conn.execute("PRAGMA user_version = 1")
@@ -371,11 +380,16 @@ class Database:
         self.execute("DELETE FROM study_papers WHERE paper_id=?", (drop,))
         # The reader's record follows the work: the further status, and both notes if both were written on.
         mine, theirs = self.reading(keep), self.reading(drop)
-        if theirs["status"] != "todo" or theirs["note"]:
+        if theirs["status"] != "todo" or theirs["note"] or theirs["step"]:
             rank = {"todo": 0, "reading": 1, "done": 2}
             notes = [n for n in dict.fromkeys((mine["note"].strip(), theirs["note"].strip())) if n]
-            self.set_reading(keep, status=max((mine["status"], theirs["status"]), key=lambda v: rank.get(v, 0)), note="\n\n---\n\n".join(notes))
+            self.set_reading(keep, status=max((mine["status"], theirs["status"]), key=lambda v: rank.get(v, 0)), note="\n\n---\n\n".join(notes),
+                             step=max(mine["step"], theirs["step"]))
         self.execute("DELETE FROM reading WHERE paper_id=?", (drop,))
+        self.execute("UPDATE annotations SET paper_id=? WHERE paper_id=?", (keep, drop))
+        self.execute("UPDATE chat_messages SET study_id=? WHERE study_id=?", (f"paper:{keep}", f"paper:{drop}"))
+        self.execute("UPDATE OR IGNORE reading_guides SET paper_id=? WHERE paper_id=?", (keep, drop))
+        self.execute("DELETE FROM reading_guides WHERE paper_id=?", (drop,))
         self.execute("UPDATE OR IGNORE matrix_rows SET paper_id=? WHERE paper_id=?", (keep, drop))
         self.execute("DELETE FROM matrix_rows WHERE paper_id=?", (drop,))
         if not self.one("SELECT 1 FROM chunks WHERE paper_id=? LIMIT 1", (keep,)):
@@ -801,15 +815,75 @@ class Database:
     # ── the reader's record of a paper ────────────────────────────────────
 
     def reading(self, pid: str) -> dict:
-        row = self.one("SELECT status, note, updated_at FROM reading WHERE paper_id=?", (pid,))
-        return {"status": row["status"] or "todo", "note": row["note"] or "", "updated_at": row["updated_at"]} if row else {"status": "todo", "note": "", "updated_at": None}
+        row = self.one("SELECT status, note, step, updated_at FROM reading WHERE paper_id=?", (pid,))
+        if not row:
+            return {"status": "todo", "note": "", "step": 0, "updated_at": None}
+        return {"status": row["status"] or "todo", "note": row["note"] or "", "step": int(row["step"] or 0), "updated_at": row["updated_at"]}
 
-    def set_reading(self, pid: str, status: str | None = None, note: str | None = None) -> None:
+    def set_reading(self, pid: str, status: str | None = None, note: str | None = None, step: int | None = None) -> None:
+        """`step` is the reading pass the reader has finished (0 to 3)."""
         current = self.reading(pid)
         self.execute(
-            "INSERT OR REPLACE INTO reading (paper_id, status, note, updated_at) VALUES (?,?,?,?)",
-            (pid, status if status is not None else current["status"], note if note is not None else current["note"], now_iso()),
+            "INSERT OR REPLACE INTO reading (paper_id, status, note, step, updated_at) VALUES (?,?,?,?,?)",
+            (pid, status if status is not None else current["status"], note if note is not None else current["note"],
+             step if step is not None else current["step"], now_iso()),
         )
+
+    # ── marks on a paper's PDF ────────────────────────────────────────────
+    # Like the reading record, these belong to the paper: every study and workspace that holds it sees them.
+
+    @staticmethod
+    def _annotation(row: sqlite3.Row) -> dict:
+        return {"id": row["id"], "paper_id": row["paper_id"], "page": row["page"], "kind": row["kind"], "source": row["source"] or "user",
+                "step": int(row["step"] or 0), "label": row["label"] or "", "color": row["color"] or "", "data": json.loads(row["data"] or "{}"),
+                "quote": row["quote"] or "", "note": row["note"] or "", "created_at": row["created_at"], "updated_at": row["updated_at"]}
+
+    def annotations(self, pid: str, source: str | None = None) -> list[dict]:
+        rows = self.query("SELECT * FROM annotations WHERE paper_id=? AND (? IS NULL OR source=?) ORDER BY page, rowid", (pid, source, source))
+        return [self._annotation(r) for r in rows]
+
+    def get_annotation(self, pid: str, aid: str) -> dict | None:
+        row = self.one("SELECT * FROM annotations WHERE paper_id=? AND id=?", (pid, aid))
+        return self._annotation(row) if row else None
+
+    def add_annotations(self, pid: str, items: list[dict]) -> list[dict]:
+        ts = now_iso()
+        ids = []
+        with self.tx():
+            for item in items:
+                aid = item.get("id") or new_id("a")
+                ids.append(aid)
+                self.execute(
+                    """INSERT OR REPLACE INTO annotations (id, paper_id, page, kind, source, step, label, color, data, quote, note, created_at, updated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (aid, pid, int(item["page"]), item["kind"], item.get("source") or "user", int(item.get("step") or 0), item.get("label") or "",
+                     item.get("color") or "", json.dumps(item.get("data") or {}), item.get("quote") or "", item.get("note") or "", ts, ts),
+                )
+        return [a for a in (self.get_annotation(pid, aid) for aid in ids) if a]
+
+    def update_annotation(self, pid: str, aid: str, **fields: Any) -> dict | None:
+        allowed = {k: v for k, v in fields.items() if k in ("color", "note", "data", "page") and v is not None}
+        if "data" in allowed:
+            allowed["data"] = json.dumps(allowed["data"])
+        if allowed:
+            sets = ", ".join(f"{k}=?" for k in allowed)
+            self.execute(f"UPDATE annotations SET {sets}, updated_at=? WHERE paper_id=? AND id=?", (*allowed.values(), now_iso(), pid, aid))
+        return self.get_annotation(pid, aid)
+
+    def delete_annotations(self, pid: str, ids: list[str] | None = None, source: str | None = None) -> int:
+        if ids is not None:
+            if not ids:
+                return 0
+            marks = ",".join("?" * len(ids))
+            return self.execute(f"DELETE FROM annotations WHERE paper_id=? AND id IN ({marks})", (pid, *ids)).rowcount
+        return self.execute("DELETE FROM annotations WHERE paper_id=? AND (? IS NULL OR source=?)", (pid, source, source)).rowcount
+
+    def reading_guide(self, pid: str) -> dict | None:
+        row = self.one("SELECT data FROM reading_guides WHERE paper_id=?", (pid,))
+        return json.loads(row["data"]) if row else None
+
+    def save_reading_guide(self, pid: str, guide: dict) -> None:
+        self.execute("INSERT OR REPLACE INTO reading_guides (paper_id, data, created_at) VALUES (?,?,?)", (pid, json.dumps(guide), now_iso()))
 
     def studies_holding(self, pid: str) -> list[dict]:
         """Every study, in any workspace, whose reading plan has this paper."""
