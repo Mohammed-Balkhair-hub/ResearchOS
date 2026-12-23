@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BookOpenCheck, Lightbulb, Radar, Swords } from 'lucide-react';
+import { BookOpenCheck, Globe2, Lightbulb, Radar, Swords } from 'lucide-react';
 import { api, type IdeaBatch, type JobOptions, type StudySummary } from '../api/client';
 import { errorMessage, relTime } from '../lib/format';
 import { useApp } from '../lib/store';
@@ -73,7 +73,7 @@ export default function TabIdeas() {
 
   const startStudy: StartStudy = async (body) => {
     if (!currentId || starting) return;
-    setStarting(body.subproblem_id ? (body.focus ? `${body.subproblem_id}:${body.focus}` : body.subproblem_id) : 'own');
+    setStarting(body.level === 'field' ? 'field' : body.subproblem_id ? (body.focus ? `${body.subproblem_id}:${body.focus}` : body.subproblem_id) : 'own');
     try {
       const study = await api.createStudy(currentId, body);
       void loadStudies();
@@ -199,23 +199,43 @@ export default function TabIdeas() {
                 icon={<BookOpenCheck size={24} aria-hidden="true" />}
                 title="No studies yet"
                 action={
-                  <button type="button" className="btn btn-accent" onClick={() => setSection('frontier')}>
-                    <Radar size={16} aria-hidden="true" />
-                    Go to the frontier
-                  </button>
+                  <>
+                    <button type="button" className="btn btn-accent" onClick={() => setSection('frontier')}>
+                      <Radar size={16} aria-hidden="true" />
+                      Go to the frontier
+                    </button>
+                    <button type="button" className="btn btn-outline" disabled={starting !== null} onClick={() => void startStudy({ level: 'field' })}>
+                      <Globe2 size={16} aria-hidden="true" />
+                      Study the whole field
+                    </button>
+                  </>
                 }
               >
-                A study is where you master one gap: a reading plan sized to the gap, a matrix of those papers, a tutor that explains
-                them, and your notes in one place. Start one from an open gap in the Frontier section.
+                A study is where you master one gap, a whole sub-problem, or the whole field: a reading plan sized to it, a matrix of
+                those papers, a tutor that explains them, and your notes in one place. Start a gap or a sub-problem from the Frontier
+                section, or study the whole field from here.
               </EmptyState>
             ) : (
-              <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                {studies.map((st) => (
-                  <li key={st.id}>
-                    <StudyCard study={st} onOpen={() => openStudy(st.id)} />
-                  </li>
-                ))}
-              </ul>
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                  <p className="min-w-[14rem] flex-1 text-[13px] leading-relaxed text-ink-2">
+                    A study can cover one gap, a whole sub-problem, or the whole field. Start the first two from the Frontier section.
+                  </p>
+                  {!studies.some((st) => st.level === 'field') && (
+                    <button type="button" className="btn btn-outline shrink-0" disabled={starting !== null} onClick={() => void startStudy({ level: 'field' })}>
+                      <Globe2 size={15} aria-hidden="true" />
+                      Study the whole field
+                    </button>
+                  )}
+                </div>
+                <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {studies.map((st) => (
+                    <li key={st.id}>
+                      <StudyCard study={st} onOpen={() => openStudy(st.id)} />
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ))}
 
           {/* Kept mounted so a report that arrives while another section is open is not missed. */}
@@ -252,7 +272,8 @@ function StudyCard({ study, onOpen }: { study: StudySummary; onOpen: () => void 
       <span className="text-[15px] font-semibold leading-snug text-ink">{study.title}</span>
       {study.gap && study.gap !== study.title && <span className="mt-1.5 line-clamp-3 text-[13px] leading-relaxed text-ink-2">{study.gap}</span>}
       <span className="mt-2 flex flex-wrap items-center gap-1.5">
-        {study.subproblem_name && <span className="badge bg-surface-alt text-ink-2">{study.subproblem_name}</span>}
+        <span className="badge bg-surface-alt text-ink">{study.level === 'field' ? 'Whole field' : study.level === 'subproblem' ? 'Sub-problem' : 'Gap'}</span>
+        {study.subproblem_name && study.level !== 'subproblem' && <span className="badge bg-surface-alt text-ink-2">{study.subproblem_name}</span>}
         {!study.planned && <span className="badge bg-gold/20 text-ink">No reading plan yet</span>}
         {study.watch.status !== 'open' && <span className="badge bg-surface-alt text-ink">{study.watch.status === 'narrowed' ? 'Gap narrowed' : 'Gap addressed'}</span>}
         {study.watch.suggested && (

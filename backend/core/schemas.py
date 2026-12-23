@@ -532,36 +532,50 @@ class LLMFieldBrief(BaseModel):
     terms: list[LLMTerm] = Field(default_factory=list, description="Up to 10 terms from the open problems that a newcomer from a neighbouring field would not know")
 
 
-# ── Ideas on demand: gather sparks, propose along four routes, search, review, revise ──
+# ── Ideas on demand: read the gap, gather sparks, propose along five routes, search, review, revise ──
 
-IdeaRoute = Literal["invert", "port", "collapse", "derive"]
-
-
-class LLMAnalogQuery(BaseModel):
-    field: str = Field(description="Another discipline that faces the same abstract problem (signal processing, control theory, statistics, physics, operations research, biology ...)")
-    query: str = Field(description="3-6 keywords in THAT discipline's vocabulary that its classic papers on this problem would use; none of this field's own terms")
+IdeaRoute = Literal["dissolve", "port", "invert", "collapse", "derive"]
 
 
-class LLMAnalogy(BaseModel):
-    """A gap restated so that another discipline would recognise it as one of its own problems."""
+class LLMBelief(BaseModel):
+    belief: str = Field(description="Something every paper of this line of work assumes or does without testing it, stated as a claim that could be false")
+    held_by: str = Field(default="", description="The items that show it, e.g. K1, K3")
+    if_false: str = Field(default="", description="One sentence: what would become possible if it were false or dropped")
 
-    problem: str = Field(description="The gap in at most 30 words with no term specific to this field: what has to be estimated, kept consistent or decided, from what, under which constraint")
-    queries: list[LLMAnalogQuery] = Field(default_factory=list, description="3 queries, each for a different discipline")
+
+class LLMAnalogue(BaseModel):
+    field: str = Field(description="Another discipline that has faced a problem with the same structure")
+    problem: str = Field(description="That problem, in that discipline's own words")
+    mechanism: str = Field(description="How that discipline solves it: the named method or principle, and in one sentence how it works")
+    why_same: str = Field(description="What makes the two problems the same underneath, and where they differ")
+    query: str = Field(default="", description="3-6 keywords in that discipline's vocabulary that its classic paper on the mechanism would match")
+
+
+class LLMGapAnalysis(BaseModel):
+    """A gap read for its cause and its structure before anything is proposed for it."""
+
+    root_cause: str = Field(description="Why the gap exists: what in the way current methods represent or compute things makes them fail here. A mechanism of failure, not the gap restated.")
+    general_problem: str = Field(description="The broader problem, still in this field, of which this gap is one instance")
+    abstract_problem: str = Field(description="The same problem with no term of this field: what must be estimated, kept consistent or decided, from what, under which constraint")
+    dissolve: str = Field(description="A change of formulation or representation under which the gap would not arise at all, as a question worth asking")
+    beliefs: list[LLMBelief] = Field(default_factory=list, description="3 to 5 shared assumptions of this line of work, the most load-bearing first")
+    analogues: list[LLMAnalogue] = Field(default_factory=list, description="3 to 5 analogues, each from a different discipline, the closest in structure first")
 
 
 class LLMIdea(BaseModel):
     title: str = Field(description="5 to 10 words that name the mechanism, not the goal")
+    insight: str = Field(default="", description="One sentence: what this line of work believes, assumes or does that the idea says is wrong or unnecessary, and what it does instead")
     pitch: str = Field(description="One sentence: what is done, and what it buys that the closest existing work cannot")
     gap_n: int = Field(default=1, description="Number of the target gap (G1, G2 ...) this idea attacks")
     mechanism: str = Field(description="3 to 5 sentences: exactly what is built or changed, concrete enough to start implementing; name the inputs, the objective or rule, and what is new in it")
     correspondence: str = Field(default="", description="When a mechanism is borrowed: what each element of the source mechanism becomes here, and where the analogy breaks. Otherwise empty.")
     claim: str = Field(default="", description="When the idea is formal: the exact statement to prove or the quantity derived, with its assumptions. Otherwise empty.")
-    why_it_could_work: str = Field(description="The evidence that makes this plausible, naming the items it rests on ([K2], [T1], [X1], a quote). Mark anything that is not in the material with “not in the material:”.")
+    why_it_could_work: str = Field(description="The evidence that makes this plausible, naming the items it rests on ([K2], [B1], [X1], a quote). Mark anything that is not in the material with “not in the material:”.")
     why_not_done: str = Field(description="One or two sentences: what has kept the closest existing work from doing this")
     experiment: str = Field(description="The smallest test of it: the data, the strongest baseline by name, the metric, and the result that would count as success")
     risk: str = Field(description="The most likely way it fails")
     kill: str = Field(description="The outcome that would show the idea is wrong")
-    rests_on: list[str] = Field(default_factory=list, description="Tags of the items the idea actually uses, e.g. K2, T1, X1, A3")
+    rests_on: list[str] = Field(default_factory=list, description="Tags of the items the idea actually uses, e.g. B2, X1, K2, T1, A3")
     queries: list[str] = Field(default_factory=list, description="2 keyword queries of 3-6 words that the title or abstract of a paper ALREADY DOING this would match: the first in this field's vocabulary, the second in another community's")
 
     @field_validator("gap_n", mode="before")
@@ -606,6 +620,8 @@ class LLMIdeaCheck(BaseModel):
 class LLMIdeaReview(BaseModel):
     n: int = Field(description="Number of the candidate idea")
     constructive: bool = Field(default=True, description="True only if the idea changes how something is computed, learned or proven. A benchmark, an evaluation protocol, an audit or a demonstration that existing methods fail is not constructive.")
+    patch: bool = Field(default=False, description="True if the idea is essentially a system named in the gap or its closest work with a component, rule or test added to it. False if its core mechanism would still make sense had those systems never existed.")
+    objection_kind: Literal["soundness", "testability", "novelty", "significance"] = Field(default="soundness", description="soundness: the mechanism would not work as described. testability: it cannot be tested as proposed. novelty: existing work already does it or nearly. significance: it would not matter much if it worked.")
     objection: str = Field(default="", description="The single strongest reason it would be rejected or fail, specific to this mechanism")
     severity: Literal["fatal", "serious", "minor"] = Field(default="serious", description="fatal: the mechanism cannot work, or is what the closest work already does, and only a different idea fixes it. serious: sinks it as proposed, but a change to the mechanism could answer it. minor: a reviewer would raise it and accept an answer.")
     trivial_baseline: str = Field(default="", description="A much simpler method that would plausibly bring the same benefit; empty if there is none")
@@ -613,8 +629,15 @@ class LLMIdeaReview(BaseModel):
     novelty: int = Field(default=3, description="1-5: how different the mechanism is from the closest work shown")
     soundness: int = Field(default=3, description="1-5: how likely it is to work as described")
     significance: int = Field(default=3, description="1-5: how much it would matter if it works")
+    simplicity: int = Field(default=3, description="1-5: 5 is one clear mechanism that can be said in a sentence; 1 is many interacting parts")
 
-    @field_validator("novelty", "soundness", "significance", mode="before")
+    @field_validator("objection_kind", mode="before")
+    @classmethod
+    def _known_kind(cls, v: object) -> str:
+        v = str(v or "").strip().lower()
+        return next((name for name in ("soundness", "testability", "novelty", "significance") if v.startswith(name[:5])), "soundness")
+
+    @field_validator("novelty", "soundness", "significance", "simplicity", mode="before")
     @classmethod
     def _one_to_five(cls, v: object) -> int:
         return _clamp(v, 1, 5, 3)
@@ -635,7 +658,7 @@ class LLMIdeaPanel(BaseModel):
 
 class LLMIdeaRevision(BaseModel):
     repaired: bool = Field(description="False if the objection cannot be answered without turning this into a different or weaker idea")
-    change: str = Field(default="", description="One sentence: what was changed in the mechanism and why that answers the objection")
+    change: str = Field(default="", description="One sentence: what was changed or removed in the mechanism and why that answers the objection")
     idea: LLMIdea | None = Field(default=None, description="The whole idea after the change; null when not repaired")
 
 

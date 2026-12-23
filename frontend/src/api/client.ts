@@ -488,9 +488,10 @@ export interface FrontierData {
 
 // ───────────────────────────── Ideas on demand ─────────────────────────────
 
-/** How an idea attacks its gap: drop a shared assumption, carry a mechanism over, collapse a trade-off, or replace a
- *  heuristic by something derived. The last five are from ideas proposed before 0.2.3. */
-export type IdeaRoute = 'invert' | 'port' | 'collapse' | 'derive' | 'transfer' | 'drop_assumption' | 'reconcile' | 'measure' | 'other';
+/** How an idea attacks its gap: make it disappear by posing the problem differently, drop a shared belief, carry a
+ *  mechanism over, collapse a trade-off, or replace a heuristic by something derived. The last five are from ideas
+ *  proposed before 0.2.3. */
+export type IdeaRoute = 'dissolve' | 'invert' | 'port' | 'collapse' | 'derive' | 'transfer' | 'drop_assumption' | 'reconcile' | 'measure' | 'other';
 
 /** What the researcher can run: ordinary compute, or only what a laptop can show (a derivation, a closed form, a small check). */
 export type IdeaResources = 'full' | 'light';
@@ -498,9 +499,9 @@ export type IdeaResources = 'full' | 'light';
 /** Something an idea was made of. */
 export interface IdeaSpark {
   tag: string;
-  /** outside: another discipline · tension: one paper criticising another · map: another community of this field ·
+  /** outside: another discipline · belief: an assumption of the field that the idea drops · tension: one paper criticising another · map: another community of this field ·
    *  solved: solved in another sub-problem · angle: a research move · results: results on the same data · paper: a key paper. */
-  kind: 'outside' | 'tension' | 'map' | 'solved' | 'angle' | 'results' | 'notes' | 'paper';
+  kind: 'outside' | 'belief' | 'tension' | 'map' | 'solved' | 'angle' | 'results' | 'notes' | 'paper';
   label: string;
   title: string | null;
   year: number | null;
@@ -513,6 +514,12 @@ export interface IdeaReview {
   /** False when the review could not be made: the idea is shown unreviewed. */
   reviewed: boolean;
   objection: string;
+  /** What the objection is about. Only an unsound or untestable mechanism is revised; a novelty objection is kept. */
+  kind?: 'soundness' | 'testability' | 'novelty' | 'significance' | '';
+  /** The idea is an existing system with something added to it, not a mechanism of its own. */
+  patch?: boolean;
+  /** 1..5: 5 is one clear mechanism. */
+  simplicity?: number | null;
   severity: 'fatal' | 'serious' | 'minor' | '';
   /** A much simpler method the reviewer thinks would do as well. */
   trivial_baseline: string;
@@ -544,6 +551,8 @@ export interface IdeaCheck {
 export interface Idea {
   id: string;
   title: string;
+  /** What the idea holds to be wrong or unnecessary in the current line of work, and what it does instead. */
+  insight?: string;
   pitch: string;
   route: IdeaRoute;
   borrowed_from?: string;
@@ -584,6 +593,16 @@ export interface IdeaBatch {
   dropped: { title: string; pitch: string; reason?: 'done' | 'review' | 'evaluation'; done_by: PriorWork | null; note: string }[];
   /** Titles of candidates that passed but ranked below the ones shown. */
   outranked?: string[];
+  /** How the gap was read before anything was proposed: its cause, what it is an instance of, the beliefs behind it,
+   *  and the same problem in other disciplines. */
+  analysis?: {
+    root_cause: string;
+    general_problem: string;
+    abstract_problem: string;
+    dissolve: string;
+    beliefs: { belief: string; if_false: string }[];
+    analogues: { field: string; problem: string; mechanism: string; why_same: string; paper: { title: string; year: number | null; url: string } | null }[];
+  } | Record<string, never>;
   candidates: number;
   search_trouble?: string[];
   created_at: string;
@@ -625,9 +644,12 @@ export interface StudyPaper {
   why: string;
   /** What to pay attention to while reading it. */
   look_for: string;
+  /** Whether you have read it, and your Markdown notes on it. Both belong to the paper, not to this plan: they are
+   *  the same in every study, in any workspace, that has it. */
   status: ReadingStatus;
-  /** Markdown notes on this paper: yours, plus anything you saved from the tutor or had drafted. */
   note: string;
+  /** The other studies on whose plan this paper also is. */
+  also_in: { study_id: string; title: string; workspace_id: string; workspace_name: string }[];
   pdf_status: PdfStatus;
   has_matrix: boolean;
   /** 'plan': chosen by the planner. 'user': added by hand. */
@@ -709,10 +731,14 @@ export interface StudyWatch extends WatchSummary {
   evidence: WatchEvidence | null;
 }
 
+/** What a study covers: one gap, a whole sub-problem, or the whole field. */
+export type StudyLevel = 'gap' | 'subproblem' | 'field';
+
 export interface StudySummary {
   id: string;
   title: string;
-  /** The gap this study is about, as one statement. */
+  level: StudyLevel;
+  /** What this study is about, as one statement: the gap, the sub-problem's open problems, or the field. */
   gap: string;
   subproblem_name: string;
   paper_count: number;
@@ -1080,7 +1106,7 @@ export const api = {
    * Start a study. From the frontier: pass the sub-problem and, to focus on one open aspect, its
    * text as `focus`. Free-form: pass only `focus`. Then start a 'study_plan' job for it.
    */
-  createStudy: (id: string, body: { subproblem_id?: string; focus?: string; title?: string }) =>
+  createStudy: (id: string, body: { subproblem_id?: string; focus?: string; title?: string; level?: 'field' }) =>
     post<Study>(`/workspaces/${id}/studies`, body),
   getStudy: (id: string, studyId: string) => get<Study>(`/workspaces/${id}/studies/${studyId}`),
   updateStudy: (id: string, studyId: string, body: { title?: string; overview_note?: string }) =>

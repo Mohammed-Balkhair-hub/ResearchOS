@@ -217,6 +217,9 @@ class StudyCreate(BaseModel):
     subproblem_id: str | None = None
     focus: str | None = Field(default=None, max_length=2000)
     title: str | None = Field(default=None, max_length=140)
+    # "field" studies the whole workspace; otherwise the level follows from what is given:
+    # a sub-problem with a focus is one gap, a sub-problem alone is the whole sub-problem.
+    level: Literal["field"] | None = None
 
 
 class StudyPatch(BaseModel):
@@ -849,7 +852,7 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
     async def create_study(wid: str, body: StudyCreate) -> dict:
         ws_or_404(wid)
         try:
-            sid = study.create(db(), wid, body.subproblem_id, body.focus, body.title)
+            sid = study.create(db(), wid, body.subproblem_id, body.focus, body.title, body.level)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         study_changed(wid, sid)

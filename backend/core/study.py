@@ -1,7 +1,7 @@
-"""Studies — mastering one gap before deciding what to do about it.
+"""Studies — mastering a gap, a sub-problem or a whole field before deciding what to do about it.
 
-A study is created from an open aspect the frontier scan found (or from a topic typed by hand)
-and gives the reader four things:
+A study is made at one of three levels: one open gap the frontier scan found (or a topic typed by
+hand), a whole sub-problem, or the whole field. Whatever the level, it gives the reader four things:
 
   Reading plan   a targeted search of that niche (queries, recent work, shared references, new
                  citers), screened against the gap, then curated into a staged plan. The size is
@@ -12,8 +12,13 @@ and gives the reader four things:
   Hand-off       `context_pack` assembles everything known about the gap into one Markdown brief
                  for another assistant; `notebook_markdown` exports the organised notes.
 
-The app deliberately stops short of proposing research ideas. It builds the understanding and
-the context; the ideas are left to the reader and to whichever model they choose to think with.
+A plan for the whole field is built differently from the other two (see `_field_plan`): not by
+searching a niche, but from the papers the map's own papers build on, the scan's sub-problems and
+gaps, and the fastest-rising recent work.
+
+Whether a paper has been read, and what was noted on it, is the reader's record of the paper and
+not of one plan (db.reading): a paper that comes onto a plan already read in another study, in any
+workspace, arrives marked as read with its notes.
 """
 
 from __future__ import annotations
@@ -47,8 +52,28 @@ _FACTS = ("problem", "method", "key_contribution", "datasets", "metrics", "basel
 # ───────────────────────────── Creation and serialisation ─────────────────────────────
 
 
-def create(db: Database, wid: str, subproblem_id: str | None, focus: str | None, title: str | None) -> str:
-    """Start a study from a sub-problem (optionally one open aspect of it) or from free text."""
+LEVELS = ("gap", "subproblem", "field")
+
+
+def level_of(study: dict) -> str:
+    """What a study covers: one gap, a whole sub-problem, or the whole field. Studies made before the
+    levels were named are recognised by how they were created."""
+    level = (study.get("data") or {}).get("level")
+    if level in LEVELS:
+        return level
+    sub = study.get("subproblem") or {}
+    return "subproblem" if sub and (study.get("gap") or "").startswith(f"The open problems in {sub.get('name', '')}") else "gap"
+
+
+def create(db: Database, wid: str, subproblem_id: str | None, focus: str | None, title: str | None, level: str | None = None) -> str:
+    """Start a study of one gap (a sub-problem's open aspect, or free text), of a whole sub-problem, or of the whole field."""
+    if level == "field":
+        ws = db.get_workspace(wid) or {}
+        if not db.workspace_papers(wid):
+            raise ValueError("Build the map first: a study of the field is made from its papers.")
+        sid = db.create_study(wid, (title or f"The field: {ws.get('name', '')}").strip()[:140], f"The field as a whole: {ws.get('query', '')}", None)
+        db.update_study(sid, data={"level": "field"})
+        return sid
     sub = next((s for s in db.subproblems(wid) if s["id"] == subproblem_id), None) if subproblem_id else None
     focus = re.sub(r"\s+", " ", focus or "").strip()
     if not sub and len(focus) < 8:
@@ -64,12 +89,14 @@ def create(db: Database, wid: str, subproblem_id: str | None, focus: str | None,
             title = " ".join(words[:9]).rstrip(".,;:") + ("…" if len(words) > 9 else "")
         else:
             title = sub["name"]
-    return db.create_study(wid, title.strip()[:140], gap, sub)
+    sid = db.create_study(wid, title.strip()[:140], gap, sub)
+    db.update_study(sid, data={"level": "gap" if focus else "subproblem"})
+    return sid
 
 
 def summary_out(row: dict) -> dict:
     return {
-        "id": row["id"], "title": row["title"], "gap": row["gap"] or "",
+        "id": row["id"], "title": row["title"], "gap": row["gap"] or "", "level": level_of(row),
         "subproblem_name": (row["subproblem"] or {}).get("name", ""),
         "paper_count": row.get("paper_count", 0), "done_count": row.get("done_count", 0),
         "planned": bool(row["data"].get("planned")), "created_at": row["created_at"], "updated_at": row["updated_at"],
@@ -77,9 +104,12 @@ def summary_out(row: dict) -> dict:
     }
 
 
-def _paper_out(p: dict, has_matrix: bool) -> dict:
+def _paper_out(p: dict, has_matrix: bool, also_in: list[dict] | None = None) -> dict:
     status = p["pdf_status"] if p["pdf_status"] in ("none", "parsed", "failed", "unavailable") else "none"
     return {
+        # Reading status and notes are the reader's record of the paper, shared by every study that holds it:
+        # these are the other studies, in any workspace, on whose plan it also is.
+        "also_in": also_in or [],
         "paper_id": p["id"], "title": p["title"], "authors_short": Database.to_record(p).authors_short(), "year": p["year"],
         "venue": p["venue"] or "", "citation_count": p["citation_count"] or 0, "url": p["url"] or "",
         "position": p["position"], "stage": p["stage"] if p["stage"] in STAGES else "context",
@@ -98,7 +128,7 @@ def study_out(db: Database, wid: str, sid: str) -> dict | None:
     papers = db.study_papers(sid)
     rows = db.matrix_rows(wid)
     data = row["data"]
-    listed = [_paper_out(p, p["id"] in rows) for p in papers]
+    listed = [_paper_out(p, p["id"] in rows, [s for s in db.studies_holding(p["id"]) if s["study_id"] != sid]) for p in papers]
     return {
         **summary_out({**row, "paper_count": len(listed), "done_count": sum(p["status"] == "done" for p in listed)}),
         "subproblem": row["subproblem"], "papers": listed,
@@ -232,6 +262,10 @@ async def build_plan(ctx: RunContext, study_id: str, fetch: bool = True) -> int:
     if not study:
         raise LLMError("Study not found.")
     sub = study["subproblem"] or {}
+    level = level_of(study)
+    if level == "field":
+        plan_items, rationale, not_covered, considered = await _field_plan(ctx, study)
+        return await _install_plan(ctx, study, plan_items, rationale, not_covered, [], considered, fetch)
 
     ctx.progress("Planning the search", 0.04)
     queries = await _plan_queries(ctx, study)
@@ -302,7 +336,10 @@ async def build_plan(ctx: RunContext, study_id: str, fetch: bool = True) -> int:
                 "- Within each stage, list papers in the order they should be read.\n"
                 "- For each paper: what the reader gets from it that nothing else on the plan gives, and what to watch for "
                 "with respect to the gap.\n"
-                "- In rationale, justify the size and the coverage. In not_covered, say what is missing from the candidate "
+                + ("- This plan is for a whole sub-problem, not one gap: favour the papers that changed its direction (say in "
+                   "`why` what changed because of each), the ones that define its open gaps, and the fastest-moving recent "
+                   "lines, over covering every method.\n" if level == "subproblem" else "")
+                + "- In rationale, justify the size and the coverage. In not_covered, say what is missing from the candidate "
                 "list or was left out on purpose.",
                 system=(
                     "You are a senior researcher preparing a reading list for a capable colleague entering your niche. "
@@ -329,6 +366,13 @@ async def build_plan(ctx: RunContext, study_id: str, fetch: bool = True) -> int:
         lexical_ranked = sorted(zip(items, lexical), key=lambda pair: pair[1], reverse=True)
         plan_items, rationale = _heuristic_plan([(pid, rec, score) for (pid, rec), score in lexical_ranked])
 
+    return await _install_plan(ctx, study, plan_items, rationale, not_covered, queries, len(pool), fetch)
+
+
+async def _install_plan(ctx: RunContext, study: dict, plan_items: list[dict], rationale: str, not_covered: str,
+                        queries: list[str], considered: int, fetch: bool) -> int:
+    """Put a finished plan on the study, bring its papers into the map, then fetch and read them."""
+    db, wid, study_id = ctx.db, ctx.wid, study["id"]
     # Reading order: by stage, keeping the planner's order inside each stage.
     order = {stage: i for i, stage in enumerate(STAGES)}
     plan_items.sort(key=lambda item: order.get(item["stage"], len(STAGES)))
@@ -336,7 +380,7 @@ async def build_plan(ctx: RunContext, study_id: str, fetch: bool = True) -> int:
     # The plan took minutes to build: write onto the study as it is now, not as it was at the start.
     current = (db.get_study(wid, study_id) or study)["data"]
     db.update_study(study_id, data={**current, "planned": True, "plan_rationale": rationale, "not_covered": not_covered,
-                                    "queries": queries, "candidates_considered": len(pool)})
+                                    "queries": queries, "candidates_considered": considered})
     ids = [item["paper_id"] for item in plan_items]
     added = sum(db.add_to_workspace(wid, pid, "neighbor", ctx.run_id, True, f"reading plan: {study['title']}") for pid in ids)
     if added:
@@ -345,7 +389,13 @@ async def build_plan(ctx: RunContext, study_id: str, fetch: bool = True) -> int:
         ctx.emit({"type": "graph_updated"})
     ctx.emit({"type": "study_updated", "id": study_id})
     by_stage = Counter(item["stage"] for item in plan_items)
-    ctx.log(f"Plan: {len(plan_items)} papers (" + ", ".join(f"{by_stage[s]} {s}" for s in STAGES if by_stage[s]) + f"), chosen from {len(pool)} screened.", "success")
+    ctx.log(f"Plan: {len(plan_items)} papers (" + ", ".join(f"{by_stage[s]} {s}" for s in STAGES if by_stage[s]) + f"), chosen from {considered} screened.", "success")
+    # What the reader did with a paper belongs to the paper: one that is already read, or has notes, arrives that way.
+    known = [db.reading(pid) for pid in ids]
+    read, noted = sum(r["status"] == "done" for r in known), sum(bool(r["note"].strip()) for r in known)
+    if read or noted:
+        ctx.log(f"{read} of these papers you have already read in another study" + (f", and {noted} carry your notes" if noted else "")
+                + ". They are marked as read here too.")
 
     if fetch:
         ctx.progress("Fetching and parsing the PDFs", 0.76)
@@ -360,6 +410,166 @@ async def build_plan(ctx: RunContext, study_id: str, fetch: bool = True) -> int:
             ctx.emit({"type": "matrix_updated"})
             ctx.emit({"type": "study_updated", "id": study_id})
     return len(plan_items)
+
+
+# ───────────────────────────── A plan for the whole field ─────────────────────────────
+
+
+async def _field_candidates(ctx: RunContext) -> tuple[list[tuple[str, PaperRecord]], dict[str, list[str]]]:
+    """The papers a newcomer to the field could not skip, each with the reasons it is a candidate.
+
+    A field is not searched for the way a gap is: its landmarks are the papers the map's own papers
+    build on, its structure is the scan's sub-problems, and its open fronts are where the scan found
+    gaps and fast growth. So the candidates come from the map and the scan, plus one search for
+    surveys, which a map built from recent seeds can miss."""
+    db, wid, src = ctx.db, ctx.wid, ctx.sources
+    papers = db.workspace_papers(wid)
+    by_id = {p["id"]: p for p in papers}
+    why: dict[str, list[str]] = {}
+    pool: dict[str, PaperRecord] = {}
+
+    def take(pid: str | None, reason: str, record: PaperRecord | None = None) -> None:
+        if not pid:
+            return
+        if pid not in pool:
+            stored = by_id.get(pid) or db.get_paper(pid)
+            if not stored and not record:
+                return
+            pool[pid] = Database.to_record(stored) if stored else record
+        if reason not in why.setdefault(pid, []):
+            why[pid].append(reason)
+
+    def found(ref: dict | None) -> str | None:
+        if not ref:
+            return None
+        if ref.get("paper_id"):
+            return ref["paper_id"]
+        stored = db.paper_by_title(ref.get("title") or "")
+        return stored["id"] if stored else None
+
+    # Landmarks: what the map's own papers cite most, and what ranks highest in its citation graph.
+    cited = Counter(e["dst"] for e in db.edges(wid))
+    for pid, n in cited.most_common(12):
+        if n >= 3:
+            take(pid, f"landmark: {n} papers of this map build on it")
+    for p in sorted(papers, key=lambda p: p.get("pagerank") or 0.0, reverse=True)[:10]:
+        take(p["id"], "central in the map's citation graph")
+    # One turning point per community of the map.
+    for c in db.clusters(wid):
+        members = [by_id[m] for m in c["members"] if m in by_id]
+        if members:
+            best = max(members, key=lambda p: (cited.get(p["id"], 0), p.get("pagerank") or 0.0))
+            take(best["id"], f"the most built-upon paper of the “{c['label'] or 'unnamed'}” line of work")
+    # The field's structure and open fronts, from the scan.
+    for sub in db.subproblems(wid):
+        name = sub["name"]
+        for ref in (sub.get("key_papers") or [])[:3]:
+            take(found(ref), f"key paper of the sub-problem “{name}”")
+        for pt in (sub.get("solved") or [])[:2]:
+            take(found(pt.get("paper")), f"what is solved in “{name}”: {pt['point'][:110]}")
+        for pt in (sub.get("open") or [])[:3]:
+            label = pt.get("title") or pt["point"][:90]
+            for ref in [pt.get("paper"), *(pt.get("also_in") or [])][:2]:
+                take(found(ref), f"states an open gap of “{name}”: {label}")
+    # Recent and rising: the last two years, fastest first.
+    this_year = date.today().year
+    recent = [p for p in papers if (p.get("year") or 0) >= this_year - 1]
+    for p in sorted(recent, key=lambda p: Database.to_record(p).velocity(), reverse=True)[:8]:
+        take(p["id"], f"recent and rising: about {Database.to_record(p).velocity():.0f} citations a year")
+    for p in papers:
+        if _SURVEY.search(p["title"] or ""):
+            take(p["id"], "survey or benchmark")
+    # A survey the map may not hold.
+    ws = db.get_workspace(wid) or {}
+    budget_ok = bool(config.load_settings().openalex_api_key) or src.oa_remaining_usd is None or src.oa_remaining_usd > 0.02
+    words = " ".join(query_builder.keywords(ws.get("query", ""))[0][:4])
+    if budget_ok and words:
+        try:
+            for rec in (await src.oa_search(f"{words} survey", 10))[:10]:
+                if _SURVEY.search(rec.title) and (rec.citation_count or 0) >= 20:
+                    take(db.upsert_paper(rec), "survey of the field, found by search", rec)
+        except SourceUnavailable as exc:
+            ctx.log(str(exc), "warn")
+    ranked = sorted(pool.items(), key=lambda item: (-len(why[item[0]]), -(item[1].citation_count or 0)))
+    return ranked[:60], why
+
+
+async def _field_plan(ctx: RunContext, study: dict) -> tuple[list[dict], str, str, int]:
+    """A reading plan for the whole field: the papers that changed it, its main lines of work today,
+    and where it is open and moving. Returns (items, rationale, not_covered, candidates considered)."""
+    db, wid = ctx.db, ctx.wid
+    ws = db.get_workspace(wid) or {}
+    ctx.progress("Gathering the field's landmarks, key papers and open fronts", 0.1)
+    listed, why = await _field_candidates(ctx)
+    if not listed:
+        raise LLMError("The map has no papers to plan a study of the field from. Build the map first.")
+    subs = db.subproblems(wid)
+    if not subs:
+        ctx.log("The frontier has not been scanned, so this plan knows the field's landmarks but not its sub-problems and gaps. "
+                "Scan the frontier and rebuild the plan for a better one.", "warn")
+    plan_items: list[dict] = []
+    rationale, not_covered = "", ""
+    if ctx.llm.ready():
+        ctx.progress("Curating the reading plan for the field", 0.45)
+        listing = "\n\n".join(
+            f"[{i + 1}] {rec.title} ({rec.year or 'n.d.'}) · cited {rec.citation_count}× · ~{rec.velocity():.0f} citations/year\n"
+            f"    candidate because: {'; '.join(why[pid][:4])}\n    {(rec.abstract or rec.tldr or 'No abstract available.')[:380]}"
+            for i, (pid, rec) in enumerate(listed)
+        )
+        structure = "\n".join(
+            f"- {s['name']} ({s.get('stage', 'unknown')}"
+            + (f", ×{s['growth']} in two years" if s.get("growth") else "") + (", on the frontier" if s.get("is_frontier") else "") + "): "
+            + (s.get("about") or s.get("definition") or "")
+            + (" Open: " + "; ".join((pt.get("title") or pt["point"][:80]) for pt in (s.get("open") or [])[:3]) if s.get("open") else "")
+            for s in subs
+        )
+        try:
+            plan = await ctx.llm.structured(
+                "workhorse", LLMReadingPlan,
+                f"The reader is new to this field and wants to understand it well enough to choose where to work in it:\n<field>{ws.get('query', '')}</field>\n\n"
+                + (f"Its sub-problems, as measured from their own literature:\n{structure}\n\n" if structure else "")
+                + f"Candidate papers (numbered), each with why it is a candidate:\n{listing}\n\n"
+                "Build the reading plan for the WHOLE FIELD. It is for orientation, so it tells the field's story instead of covering every method:\n"
+                "- foundations: the papers that changed the field's direction. Each introduced an idea that the rest is built on. Order them as "
+                "the ideas arrived, and say in `why` what changed because of the paper: what it made possible, or what it replaced.\n"
+                "- core: the main lines of work today. The one or two papers that best stand for each important sub-problem.\n"
+                "- frontier: where the field is open and moving. The papers that state its strongest gaps and the fastest-rising recent "
+                "work; say in `why` which gap or trend the paper stands for.\n"
+                "- evaluation: the survey or benchmark that gives the overview, when there is a good one.\n"
+                "- context: only where a paper outside these is needed to follow the rest.\n"
+                f"- There is no target length; between twelve and twenty-two papers usually carry a field, never more than {MAX_PLAN}. "
+                "Leave out a paper when a better one on the plan makes the same point.\n"
+                "- look_for: what to take from the paper for understanding the field.\n"
+                "- rationale: the story of the field in three or four sentences, as this plan tells it. not_covered: the sub-problems "
+                "or lines of work the plan leaves out.",
+                system=(
+                    "You are a senior researcher introducing a capable newcomer to your field. You know which papers changed it and "
+                    "which only followed, and you value the newcomer's time."
+                ),
+                purpose="study_plan_field", ctx=ctx.billing, max_tokens=7000,
+            )
+            seen: set[int] = set()
+            for item in plan.items:
+                if 1 <= item.n <= len(listed) and item.n not in seen:
+                    seen.add(item.n)
+                    plan_items.append({"paper_id": listed[item.n - 1][0], "stage": item.stage, "depth": item.depth,
+                                       "why": item.why.strip(), "look_for": item.look_for.strip()})
+            plan_items = plan_items[:MAX_PLAN]
+            rationale, not_covered = plan.rationale.strip(), plan.not_covered.strip()
+        except BudgetExceeded:
+            raise
+        except LLMError as exc:
+            ctx.log(f"Curation by the model failed ({exc}); falling back to a plan from the map's own signals.", "warn")
+    if not plan_items:
+        # Without a model: the candidates with the most reasons, staged by the kind of reason.
+        for pid, rec in listed[:18]:
+            reasons = why[pid]
+            stage = ("evaluation" if any("survey" in r for r in reasons) else "frontier" if any(r.startswith(("states an open gap", "recent")) for r in reasons)
+                     else "foundations" if any(r.startswith(("landmark", "the most built-upon")) for r in reasons) else "core")
+            plan_items.append({"paper_id": pid, "stage": stage, "depth": "read", "why": reasons[0][0].upper() + reasons[0][1:] + ".", "look_for": ""})
+        rationale = (f"{len(plan_items)} papers chosen from the map's own signals (what its papers build on, the scan's key papers and gaps, "
+                     "recent fast-rising work), without a model. Add an API key and rebuild the plan for a curated one.")
+    return plan_items, rationale, not_covered, len(listed)
 
 
 # ───────────────────────────── Notes ─────────────────────────────
@@ -416,7 +626,7 @@ async def draft_notes(ctx: RunContext, study_id: str, paper_ids: list[str] | Non
         if not draft.strip():
             return
         heading = f"### Draft notes · from {basis} · {date.today().isoformat()}"
-        existing = (db.one("SELECT note FROM study_papers WHERE study_id=? AND paper_id=?", (study_id, paper["id"])) or {"note": ""})["note"] or ""
+        existing = db.reading(paper["id"])["note"]
         note = f"{existing.rstrip()}\n\n---\n\n{heading}\n\n{draft.strip()}" if existing.strip() else f"{heading}\n\n{draft.strip()}"
         db.set_study_paper(study_id, paper["id"], note=note)
         done += 1
@@ -540,8 +750,8 @@ def context_pack(db: Database, wid: str, sid: str, detail: str = "full") -> dict
         f"> Prepared with ResearchOS on {date.today().isoformat()}. This brief describes one research gap, the state of the "
         "sub-field around it, the papers that matter and what each one shows. Facts under “Extracted facts” were read from the "
         "papers by a model and may contain errors; “My notes” are the researcher's own.", "",
-        "## The gap", "", study["gap"], "",
-        *([watch.status_line(study), ""] if watch.status_line(study) else []),
+        "## The field" if level_of(study) == "field" else "## The gap", "", study["gap"], "",
+        *([watch.status_line(study), ""] if watch.status_line(study) and level_of(study) != "field" else []),
         f"Field of the wider literature map: {ws.get('query', '')}", "",
     ]
     out += _subproblem_section(study["subproblem"])
@@ -668,7 +878,7 @@ def bibtex_entry(p: dict) -> str:
 async def impact_alerts(ctx: RunContext, new_paper_ids: list[str]) -> list[DeltaAlert]:
     """After an incremental update: which newly found papers belong in one of the reader's studies?"""
     db, wid = ctx.db, ctx.wid
-    studies = db.list_studies(wid)[:6]
+    studies = [s for s in db.list_studies(wid) if level_of(s) != "field"][:6]  # every new paper "bears on" the whole field
     papers = [p for p in (db.get_paper(pid) for pid in new_paper_ids) if p and (p["abstract"] or p["tldr"])][:25]
     if not studies or not papers:
         return []

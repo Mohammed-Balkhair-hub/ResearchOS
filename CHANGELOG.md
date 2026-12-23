@@ -6,6 +6,37 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Study the whole field.** A third level of study next to a gap and a sub-problem. Its reading
+  plan tells the field's story: the papers that changed it, in the order the ideas arrived and
+  each with what changed because of it; the main lines of work today; and where the field is
+  open and moving. It is made from what the map's own papers build on and from the frontier
+  scan's sub-problems and gaps. A sub-problem's plan now favours turning points, gap-defining
+  papers and fast-moving lines too. Study cards show their level.
+- **Read once, read everywhere.** Whether you have read a paper, and your notes on it, now belong
+  to the paper and follow it into every study in every workspace. A paper that comes onto a new
+  plan already read elsewhere arrives marked as read, with its notes, and says which other
+  studies hold it. Existing libraries are converted once when the app opens: the furthest status
+  counts, and notes from different studies are joined under the study they came from.
+
+### Changed
+
+- **Ideas start from why the gap exists.** Before proposing, the Ideas model reads the gap: its
+  cause, the wider problem it is an instance of, the beliefs the whole line of work shares, and
+  the same problem in other disciplines with how they solve it. Each analogue is looked up. The
+  reading is shown with the ideas. The first real runs had rested almost only on the gap's own
+  two or three papers.
+- **A fifth route, and no patches.** *Make the gap disappear* poses the problem differently
+  instead of repairing the systems the gap names. Every idea states its insight in one sentence,
+  and "an existing system plus a module" is ruled out in the prompt and flagged by the reviewer.
+- **"Others are close" means something.** The papers a gap was read off are an idea's starting
+  point, and no longer count as close work; only work that contains the idea's own mechanism does.
+- **Revisions simplify.** A revision may change or remove a part, not add one, and only an
+  unsound or untestable mechanism is revised. An objection about novelty stays on the idea
+  instead of being patched over. The reviewer ranks bold and simple before safe and elaborate.
+- A request for ideas now makes about ten calls to the Ideas model and takes several minutes.
+
 ## [0.2.3] - 2026-12-23
 
 Ideas are made from more and attacked before you see them, and workspaces can be merged.

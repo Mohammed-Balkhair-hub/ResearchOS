@@ -8,7 +8,8 @@ import { ErrorState, LoadingState, Spinner } from '../../lib/ui';
 import { AskIdeas, JobCard } from './shared';
 
 const ROUTE: Record<IdeaRoute, string> = {
-  invert: 'Drops a shared assumption',
+  dissolve: 'Poses the problem differently',
+  invert: 'Drops a shared belief',
   port: 'Carries a mechanism over',
   collapse: 'Collapses a trade-off',
   derive: 'Replaces a heuristic by a derivation',
@@ -23,6 +24,7 @@ const ROUTE: Record<IdeaRoute, string> = {
 /** The sparks worth a chip: the ones that make an idea non-obvious. The key papers it builds on are listed under Details. */
 const SPARK_CHIP: Partial<Record<IdeaSpark['kind'], (s: IdeaSpark) => string>> = {
   outside: (s) => s.label,
+  belief: () => 'Drops a belief of the field',
   tension: () => 'From a disagreement',
   map: () => 'From another community',
   solved: (s) => s.label,
@@ -71,6 +73,7 @@ function ideaAsMarkdown(idea: Idea): string {
   return [
     `# ${idea.title}`,
     '',
+    ...(idea.insight ? [`**Insight:** ${idea.insight}`, ''] : []),
     idea.pitch,
     '',
     `**The gap it addresses:** ${idea.gap}`,
@@ -227,6 +230,48 @@ export default function IdeasSection({
               </div>
             </header>
             <div className="space-y-2 border-t border-line p-3">
+              {batch.analysis?.root_cause && (
+                <Fold label="How the gap was read before proposing">
+                  <dl className="space-y-2 text-[13px] leading-relaxed">
+                    <Part label="Why the gap exists">{batch.analysis.root_cause}</Part>
+                    <Part label="The wider problem it is an instance of">{batch.analysis.general_problem}</Part>
+                    <Part label="The same problem in neutral words">{batch.analysis.abstract_problem}</Part>
+                    <Part label="What would make it disappear">{batch.analysis.dissolve}</Part>
+                    {batch.analysis.beliefs.length > 0 && (
+                      <Part label="Beliefs the field shares">
+                        <ul className="list-disc space-y-0.5 pl-4">
+                          {batch.analysis.beliefs.map((b, i) => (
+                            <li key={i}>
+                              {b.belief}
+                              {b.if_false && <span className="text-ink-2"> If false: {b.if_false}</span>}
+                            </li>
+                          ))}
+                        </ul>
+                      </Part>
+                    )}
+                    {batch.analysis.analogues.length > 0 && (
+                      <Part label="The same problem in other disciplines">
+                        <ul className="list-disc space-y-1 pl-4">
+                          {batch.analysis.analogues.map((a, i) => (
+                            <li key={i}>
+                              <span className="font-medium">{a.field}:</span> {a.problem} <span className="text-ink-2">Solved there by: {a.mechanism}</span>
+                              {a.paper &&
+                                (a.paper.url ? (
+                                  <a href={a.paper.url} target="_blank" rel="noopener noreferrer" className="block text-xs text-link hover:underline">
+                                    {truncate(a.paper.title, 100)}
+                                    {a.paper.year ? ` (${a.paper.year})` : ''}
+                                  </a>
+                                ) : (
+                                  <span className="block text-xs text-ink-3">{truncate(a.paper.title, 100)}</span>
+                                ))}
+                            </li>
+                          ))}
+                        </ul>
+                      </Part>
+                    )}
+                  </dl>
+                </Fold>
+              )}
               {batch.ideas.length === 0 ? (
                 <p className="text-[13px] leading-relaxed text-ink-2">
                   No idea proposed here survived the search and the review. That is worth knowing: see why below, then ask again or study the gap first.
@@ -377,7 +422,10 @@ function IdeaCard({
   const sparks = idea.sparks ?? [];
   const chips = sparks.filter((sp) => SPARK_CHIP[sp.kind]);
   const review = idea.review ?? null;
-  const scores = review && review.novelty !== null ? `novelty ${review.novelty}/5 · soundness ${review.soundness}/5 · significance ${review.significance}/5` : '';
+  const scores =
+    review && review.novelty !== null
+      ? `novelty ${review.novelty}/5 · soundness ${review.soundness}/5 · significance ${review.significance}/5${review.simplicity ? ` · simplicity ${review.simplicity}/5` : ''}`
+      : '';
   return (
     <li className="rounded-lg border border-line p-3">
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
@@ -386,6 +434,7 @@ function IdeaCard({
             <NoveltyChip idea={idea} />
             <h3 className="text-sm font-semibold leading-snug text-ink">{idea.title}</h3>
           </div>
+          {idea.insight && <p className="mt-1 text-[13px] font-medium leading-relaxed text-ink">{idea.insight}</p>}
           <p className="mt-1 text-[13px] leading-relaxed text-ink-2">{idea.pitch}</p>
           <p className="mt-1 text-xs text-ink-3">{facts.join(' · ')}</p>
           {(chips.length > 0 || review) && (
@@ -398,6 +447,11 @@ function IdeaCard({
               {review?.revised && (
                 <span className="badge bg-surface-alt text-ink" title={`The reviewer objected: ${review.objection}\nWhat changed: ${review.change}`}>
                   Revised after review
+                </span>
+              )}
+              {review?.patch && (
+                <span className="badge bg-surface-alt text-ink-2" title="The reviewer read this as an existing system with something added, not a mechanism of its own.">
+                  Extends an existing system
                 </span>
               )}
               {review?.standing && (
@@ -464,7 +518,13 @@ function IdeaCard({
             <div className="mt-3 rounded-lg border border-line p-2.5 text-xs leading-relaxed text-ink-2">
               <p>
                 <span className="font-semibold text-ink">
-                  {review.revised ? 'The reviewer objected, and the mechanism was changed once: ' : review.standing ? 'A serious objection that is not answered: ' : 'The reviewer’s strongest objection: '}
+                  {review.revised
+                    ? 'The reviewer objected, and the core of the mechanism was changed once: '
+                    : review.standing
+                      ? review.kind === 'novelty'
+                        ? 'A serious objection about novelty, left as it is rather than patched over: '
+                        : 'A serious objection that is not answered: '
+                      : 'The reviewer’s strongest objection: '}
                 </span>
                 {review.objection}
               </p>

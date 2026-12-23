@@ -38,8 +38,8 @@ export function AskIdeas({
           <div>
             <h3 className="text-sm font-semibold text-ink">Propose ideas</h3>
             <p className="mt-1 text-[13px] leading-relaxed text-ink-2">
-              Four different routes are tried. Every idea is searched for in the literature and read by a tough reviewer before you see it. This takes a few
-              minutes and several calls to your Ideas model.
+              The gap is first read for its cause and for the same problem in other fields. Five routes then propose, and every idea is searched for and
+              read by a tough reviewer before you see it. This takes several minutes and about ten calls to your Ideas model.
             </p>
           </div>
           <div className="space-y-1.5">

@@ -1,29 +1,38 @@
-"""Ideas on demand — built from sparks, proposed along four routes, searched for, reviewed and revised.
+"""Ideas on demand — a gap is read for its cause, attacked along five routes, searched for, reviewed and revised.
 
 The frontier scan stops at gaps on purpose (see frontier.py). An idea is worth reading only when it
 starts from a gap that survived a check, has something to be non-obvious *with*, and has itself been
 looked for and attacked. So nothing here runs by default; the reader asks for ideas on a gap, on a
 sub-problem's strongest gaps, or inside a study:
 
-  1. Sparks     what a new idea can be made of, gathered without a model where possible:
-                  [K] how the niche's key papers work          [T] where its papers criticise each other
-                  [R] their results on the same data           [M] one method from each other part of the map
-                  [S] what other sub-problems have solved      [X] classic mechanisms from outside the field,
-                  [A] a few research moves from a fixed deck       found by restating the gap in neutral words
-                A study adds the reader's own notes. Ideas already proposed for the gap are listed so
-                that asking again goes somewhere else.
-  2. Propose    four focused calls instead of one broad one (reasoning tier), each with its own move:
-                  invert    drop an assumption every key paper shares
-                  port      carry a mechanism over from elsewhere, with the correspondence spelled out
+  1. Read       the gap before proposing anything (one reasoning call): why it exists, the wider
+                problem it is an instance of, the same problem with none of the field's words, the
+                beliefs the whole line of work shares [B], and problems with the same structure in
+                other disciplines with the way those disciplines solve them [X]. Each analogue is
+                then looked up, so that it comes with a real paper where one is found.
+                Without this step every idea is a repair of the systems the gap names: the first
+                real runs showed ideas resting on the gap's own two or three papers and little else.
+  2. Sparks     gathered without a model: how the niche's key papers work [K], where they criticise
+                each other [T], their results on the same data [R], one method from each other part
+                of the map [M], what other sub-problems have solved [S], a few research moves from a
+                fixed deck [A], and in a study the reader's notes. Ideas already proposed for the gap
+                are listed, so that asking again goes somewhere else.
+  3. Propose    five focused calls (reasoning tier), each with its own move:
+                  dissolve  change the formulation so that the gap does not arise
+                  port      carry a mechanism over from an analogue, with the correspondence spelled out
+                  invert    drop a belief every key paper shares
                   collapse  one design that gets what two branches each get at the other's cost
                   derive    replace a heuristic by something derived, with the exact claim
-                Each idea must change how something is computed, learned or proven. A benchmark or an
-                audit is not an idea here: when the reader asks for ideas they want something to build.
-  3. Search     for each candidate, the way a gap is checked: is there a paper that already does this?
-  4. Review     one tough reviewer reads all candidates side by side with what the search found, names
-                the strongest objection to each and ranks them.
-  5. Revise     candidates with a serious objection get one chance to change their mechanism; the
-                revised idea is searched for again.
+                An idea must change how something is computed, learned or proven, and must say in one
+                sentence what it holds to be wrong or unnecessary in the current line of work.
+  4. Search     for each candidate, the way a gap is checked. The papers the gap itself rests on are
+                the idea's starting point and do not count as "close work".
+  5. Review     one tough reviewer reads all candidates side by side with what the search found, names
+                the strongest objection to each, says whether it is a patch on an existing system, and
+                ranks them: bold and simple before safe and elaborate.
+  6. Revise     a candidate whose mechanism would not work as described gets one chance to change its
+                core. It may not answer by adding parts: revisions that only piled on components are
+                what made the first real runs read as patches.
 
 What comes out is a starting point that has been looked for and attacked once, not a paper. Each
 idea carries where it came from and what the reviewer said. The full stress test
@@ -42,7 +51,7 @@ from .db import Database, new_id, now_iso
 from .discovery import SourceUnavailable
 from .llm_client import BudgetExceeded, LLMError
 from .runtime import RunContext
-from .schemas import LLMAnalogy, LLMIdea, LLMIdeaCheck, LLMIdeaPanel, LLMIdeaReview, LLMIdeaRevision, LLMIdeas, PaperRecord
+from .schemas import LLMGapAnalysis, LLMIdea, LLMIdeaCheck, LLMIdeaPanel, LLMIdeaReview, LLMIdeaRevision, LLMIdeas, PaperRecord
 from .synthesis_agents import _listing, _overlap, _rank_by_similarity, _tokens
 
 MAX_TARGETS = 3   # gaps one request covers when it is made for a whole sub-problem
@@ -51,7 +60,7 @@ KEPT = 3          # ideas shown
 MAX_REVISED = 3   # candidates that get a revision
 THIN_SEARCH = 6   # a search that read fewer papers than this says little about novelty
 
-ROUTES = ("invert", "port", "collapse", "derive")
+ROUTES = ("dissolve", "port", "invert", "collapse", "derive")
 RESOURCES = ("full", "light")
 
 # Research moves, not techniques. A few are offered per request, a different few each time, and a
@@ -77,9 +86,14 @@ ANGLES = (
 
 _SYSTEM = (
     "You are a senior researcher who has published repeatedly at the top venues of this field and now advises a strong "
-    "PhD student on what to build next. You propose only ideas that are specific, falsifiable and justified by evidence, "
-    "you know that most first ideas have already been done, and you say plainly when something rests on a guess. "
-    "You would rather return nothing than a forced idea."
+    "PhD student on what to build next. The ideas you are known for did not repair an existing system: they changed how "
+    "the problem was posed, or brought in a mechanism nobody in the field was looking at. You propose only ideas that are "
+    "specific, falsifiable and justified by evidence, and you say plainly when something rests on a guess."
+)
+_ANALYSIS_SYSTEM = (
+    "You are a researcher with unusually wide reading across engineering, mathematics and the sciences. Before proposing "
+    "anything you work out why a problem exists and what it is an instance of. You name mechanisms precisely and you do "
+    "not force an analogy that does not hold."
 )
 _CHECK_SYSTEM = (
     "You are a meticulous reviewer checking a proposed research idea against search results before anyone spends time on it. "
@@ -89,40 +103,53 @@ _CHECK_SYSTEM = (
 _REVIEW_SYSTEM = (
     "You are the toughest fair reviewer at a top venue, reading candidate ideas before the author invests months in one. "
     "You look for the reason each would be rejected or would fail: it is what the closest work already does, a much simpler "
-    "method would do as well, the mechanism rests on something that does not hold, or it cannot be tested. You do not "
-    "soften, and you do not invent a flaw the description does not support."
+    "method would do as well, the mechanism rests on something that does not hold, or it cannot be tested. You also know "
+    "what a strong accept looks like: one clear new mechanism or a new way to pose the problem, simple enough to state in "
+    "a sentence, not an existing system with parts bolted on. You do not soften, and you do not invent a flaw."
 )
 
 _RULES = (
     "Rules for every idea:\n"
-    "- It attacks a target gap as stated; give the gap's number in gap_n.\n"
+    "- It closes a target gap or makes it disappear; give the gap's number in gap_n. It may solve the wider problem the gap "
+    "is an instance of, when that is the more natural thing to solve.\n"
+    "- `insight` is the heart of it: one sentence saying what this line of work believes, assumes or does that the idea "
+    "holds to be wrong or unnecessary, and what it does instead. If you cannot write that sentence, it is not an idea yet.\n"
+    "- It is NOT a patch. “Take a system named in the gap and add a module, a test, a gate or a loss to it” is a patch. "
+    "The core mechanism must still make sense if the systems named in the gap had never been built.\n"
+    "- It is simple at its core: one mechanism that can be said in a sentence. Several interacting components are a sign "
+    "that the idea is compensating for not having one.\n"
     "- It is constructive: it changes how something is computed, learned or proven. A benchmark, an evaluation protocol, "
     "an audit or a study showing that existing methods fail is NOT an idea here; a diagnostic may appear only inside the experiment.\n"
-    "- It is a mechanism someone could start building next week, not a direction. A popular technique named without a "
-    "reason it removes the obstacle the gap states is not an idea.\n"
-    "- It is not listed under ALREADY SOLVED, RULED OUT or ALREADY PROPOSED, and it is not what a “closest existing work” "
-    "already does. The pitch says what it supplies that the closest work lacks.\n"
-    "- why_it_could_work names the items it rests on by tag ([K2], [T1], [X1] ...). Where it rests on knowledge that is "
-    "not in the material, write “not in the material:” before that part.\n"
+    "- It is not listed under ALREADY SOLVED, RULED OUT or ALREADY PROPOSED, and it is not what a “closest existing work” already does.\n"
+    "- why_it_could_work names the items it rests on by tag ([B2], [X1], [K2], [T1] ...). You may and should use what you "
+    "know beyond the material; write “not in the material:” before those parts so they can be checked.\n"
     "- rests_on lists the tags of the items actually used, including an [A] angle if one shaped the idea.\n"
     "- kill is the outcome that would show the idea is wrong.\n"
     "- queries are what a paper that ALREADY does this would be titled or abstracted as; they are used to search for it.\n"
-    f"Return at most {PER_ROUTE} ideas, and none if this move does not fit the gap: a forced idea wastes the reader's time."
+    f"Give {PER_ROUTE} ideas that differ in kind. Give fewer only if this move truly does not apply to the gap."
 )
 
 _MOVES = {
-    "invert": (
-        "YOUR MOVE: REMOVE A SHARED ASSUMPTION.\n"
-        "Find the strongest assumption that the [K] papers share and never test: about the data, the setting, the supervision, "
-        "the order of operations, what is known in advance. State it in one sentence and name the papers that make it. Then design "
-        "a method that does not need it. The mechanism must say what takes the assumption's place."
+    "dissolve": (
+        "YOUR MOVE: MAKE THE GAP DISAPPEAR.\n"
+        "Do not repair the systems the gap names. Start from the root cause and the DISSOLVE question in the reading of the "
+        "gap: under which formulation, representation or choice of what is estimated would this failure not arise at all? "
+        "Propose that formulation and the smallest method that realises it. The test of a good answer: the gap's failure "
+        "case is handled without any component written for it."
     ),
     "port": (
         "YOUR MOVE: CARRY A MECHANISM OVER.\n"
-        "Choose one mechanism from an [X] item (another discipline), an [M] item (another part of this field) or an [S] item "
-        "(solved in another sub-problem) whose difficulty has the same structure as the gap's. Fill `correspondence`: what each "
-        "element of the source mechanism becomes here, and where the analogy breaks and what you do about that. A metaphor "
-        "without that mapping is not a port. Prefer the source that is furthest from this sub-problem and still fits."
+        "Choose one mechanism from an [X] analogue (another discipline), an [M] item (another part of this field) or an [S] "
+        "item (solved in another sub-problem) whose problem has the same structure as the gap's. Prefer the source that is "
+        "furthest from this sub-problem and still fits; you may use an analogue you know that is not listed. Fill "
+        "`correspondence`: what each element of the source mechanism becomes here, and where the analogy breaks and what you "
+        "do about that. A metaphor without that mapping is not a port."
+    ),
+    "invert": (
+        "YOUR MOVE: DROP A BELIEF.\n"
+        "Take one of the [B] beliefs that the whole line of work shares, the one whose removal would change the most, or a "
+        "stronger one you see in the [K] papers. Assume it is false or unnecessary. Design the method that follows; it must "
+        "say what takes the belief's place. An idea that keeps the belief and works around its consequences does not count."
     ),
     "collapse": (
         "YOUR MOVE: COLLAPSE A TRADE-OFF.\n"
@@ -135,7 +162,8 @@ _MOVES = {
         "Find a component of the [K] papers that is hand-tuned, chosen by trial, or learned by brute force although it has "
         "structure: a schedule, a threshold, a weighting, a selection rule, an initialisation. Replace it by something derived: "
         "a closed form, an estimator with a guarantee, or a bound that says when the method must fail. Fill `claim` with the "
-        "exact statement and its assumptions, and say which known tools the derivation needs."
+        "exact statement and its assumptions, and say which known tools the derivation needs. The derived thing replaces the "
+        "heuristic; it is not added next to it."
     ),
 }
 
@@ -151,12 +179,13 @@ _RESOURCE_NOTE = {
 
 # Which sparks each route reads. Fewer, relevant items keep the call on its move.
 _ROUTE_SECTIONS = {
-    "invert": ("K", "T", "N", "A"),
-    "port": ("X", "M", "S", "K", "N", "A"),
-    "collapse": ("T", "R", "K", "N", "A"),
-    "derive": ("K", "R", "N", "A"),
+    "dissolve": ("D", "B", "X", "K", "N", "A"),
+    "port": ("D", "X", "M", "S", "K", "N", "A"),
+    "invert": ("D", "B", "K", "T", "N", "A"),
+    "collapse": ("D", "T", "R", "K", "X", "N", "A"),
+    "derive": ("D", "K", "R", "N", "A"),
 }
-_SPARK_ORDER = ("outside", "tension", "map", "solved", "angle", "results", "notes", "paper")
+_SPARK_ORDER = ("outside", "belief", "tension", "map", "solved", "angle", "results", "notes", "paper")
 
 
 # ───────────────────────────── What the request is about ─────────────────────────────
@@ -251,58 +280,80 @@ def angles_for(targets: list[dict], runs: int, count: int = 3) -> list[tuple[int
     return [((start + i) % len(ANGLES), ANGLES[(start + i) % len(ANGLES)]) for i in range(count)]
 
 
-async def scout_outside(ctx: RunContext, targets: list[dict], anchors: list[str], known: set[str]) -> tuple[str, list[dict]]:
-    """Classic mechanisms from other disciplines that face the gap's problem in the abstract.
-
-    The gap is restated without this field's vocabulary and searched for in other disciplines' words.
-    Results that are about this field after all are set aside, and the most cited of the rest are kept:
-    a transfer is worth most from work that is well understood where it comes from."""
+async def read_gap(ctx: RunContext, material: str) -> LLMGapAnalysis | None:
+    """Why the gap exists and what it is an instance of, before anything is proposed for it. None when it
+    could not be made: the routes then work from the sparks alone, as they did before this step existed."""
     try:
-        restated = await ctx.llm.structured(
-            "lite", LLMAnalogy,
-            "An open problem in one research field:\n" + "\n".join(f"- {pt['point']}" for pt in targets) + "\n\n"
-            "Other disciplines often solved the same abstract problem long ago under another name. Restate the problem with no "
-            "term specific to this field, then write 3 search queries, each for a DIFFERENT discipline that faces it "
-            "(for example signal processing, control theory, statistics, physics, operations research, information theory, "
-            "biology, economics), using that discipline's own vocabulary for the problem and its classic solutions.",
-            purpose="ideas_analogy", ctx=ctx.billing, max_tokens=900,
+        return await ctx.llm.structured(
+            "reasoning", LLMGapAnalysis,
+            f"{material}\n\n"
+            "Before anyone proposes a solution, read this gap properly.\n"
+            "- root_cause: why does it exist? Not “nobody has done it”: what in the way the [K] methods represent or compute "
+            "things makes them fail here?\n"
+            "- general_problem: the broader problem in this field of which this gap is one instance.\n"
+            "- abstract_problem: the same problem with no term of this field.\n"
+            "- dissolve: a change of formulation or representation under which the gap would not arise at all, put as a question.\n"
+            "- beliefs: 3 to 5 things every paper of this line of work assumes or does without testing, each stated as a claim "
+            "that could be false, with what would become possible if it were. Prefer the ones nobody states because they seem obvious.\n"
+            "- analogues: 3 to 5 problems from OTHER disciplines (signal processing, control, statistics, physics, coding and "
+            "information theory, databases and systems, operations research, biology, economics ...) that have the same "
+            "structure as abstract_problem, each with the named mechanism that discipline uses, why the structures match and "
+            "where they differ, and keywords that would find its classic paper. Use what you know; these are not in the material.",
+            system=_ANALYSIS_SYSTEM, purpose="ideas_read", ctx=ctx.billing, max_tokens=5000,
         )
     except BudgetExceeded:
         raise
     except LLMError as exc:
-        ctx.log(f"Could not look outside the field for this gap: {exc}", "warn")
-        return "", []
+        ctx.log(f"The gap could not be read in depth before proposing, so the ideas rest on the map's material alone: {exc}", "warn")
+        return None
+
+
+async def ground_analogues(ctx: RunContext, analogues: list, anchors: list[str], known: set[str]) -> list[dict]:
+    """Look each analogue up, so that it comes with a real paper from its discipline where one is found.
+
+    An analogue the model names from memory is a lead; a well-cited paper on that mechanism makes it
+    something the reader can open. Results that are about this field after all are set aside."""
     src = ctx.sources
     budget_ok = (bool(config.load_settings().openalex_api_key) or src.oa_remaining_usd is None or src.oa_remaining_usd > 0.03) and not getattr(src, "oa_disabled", False)
-    queries = [(q.field.strip(), " ".join(query_builder.tokenize(q.query)[:7])) for q in restated.queries if q.query.strip()][:3]
-    if not budget_ok or not queries:
-        return restated.problem.strip(), []
+    items = [{"field": a.field.strip() or "another discipline", "problem": a.problem.strip(), "mechanism": a.mechanism.strip(), "why_same": a.why_same.strip(),
+              "query": " ".join(query_builder.tokenize(a.query)[:7]), "id": None, "rec": None} for a in analogues if a.mechanism.strip()][:5]
+    if not budget_ok:
+        return items
 
     async def search(query: str) -> list[PaperRecord]:
+        if not query:
+            return []
         strict = await src.oa_search(query, 15)
         return strict if len(strict) >= 3 else strict + await src.oa_search(query, 15, any_term=True)
 
-    results = await asyncio.gather(*(search(q) for _, q in queries), return_exceptions=True)
-    found: list[dict] = []
+    results = await asyncio.gather(*(search(item["query"]) for item in items), return_exceptions=True)
     seen = set(known)
-    for (field, query), res in zip(queries, results):
+    for item, res in zip(items, results):
         if isinstance(res, SourceUnavailable):
             ctx.log(str(res), "warn")
             continue
         if not isinstance(res, list):
             continue
-        # The most cited among the most relevant: relevance keeps it on the problem, citations favour work that is understood.
-        outside = [r for r in res if (r.abstract or r.tldr) and frontier._field_hit(r, anchors) == 0.0][:8]
-        for rec in sorted(outside, key=lambda r: -(r.citation_count or 0))[:2]:
+        # The most cited among the most relevant: relevance keeps it on the mechanism, citations favour work that is understood.
+        # A result has to share most of the query's words: a loose match from a widened search would put an unrelated
+        # famous paper next to the analogue, and that is worse than no paper.
+        wanted = set(query_builder.tokenize(item["query"])) - query_builder.STOPWORDS
+        need = max(2, (len(wanted) + 1) // 2)
+
+        def on_topic(rec: PaperRecord) -> bool:
+            return len(wanted & set(query_builder.tokenize(f"{rec.title} {rec.abstract or rec.tldr}"))) >= need
+
+        outside = [r for r in res if (r.abstract or r.tldr) and frontier._field_hit(r, anchors) == 0.0 and on_topic(r)][:8]
+        for rec in sorted(outside, key=lambda r: -(r.citation_count or 0))[:1]:
             pid = ctx.db.upsert_paper(rec)
             if pid not in seen:
                 seen.add(pid)
-                found.append({"id": pid, "rec": rec, "field": field or "another discipline", "query": query})
-    return restated.problem.strip(), found[:5]
+                item["id"], item["rec"] = pid, rec
+    return items
 
 
 async def gather(ctx: RunContext, request: dict) -> dict:
-    """Everything an idea may be made of. Returns {core, sections: {letter: text}, index: {tag: spark}, restated}."""
+    """Everything an idea may be made of. Returns {core, sections: {letter: text}, index: {tag: spark}, analysis}."""
     db, wid = ctx.db, ctx.wid
     ws = db.get_workspace(wid) or {}
     sub, targets, study = request["sub"], request["targets"], request["study"]
@@ -414,14 +465,35 @@ async def gather(ctx: RunContext, request: dict) -> dict:
             index[f"S{i}"] = {"kind": "solved", "label": f"Solved in {name}", "title": pt["point"], "year": (pt.get("paper") or {}).get("year"),
                               "url": (pt.get("paper") or {}).get("url") or "", "paper_id": (pt.get("paper") or {}).get("paper_id")}
 
-    # ── [X] outside the field ──
-    restated, outside = await scout_outside(ctx, targets, frontier.field_anchors(ctx), in_map | niche)
-    if outside:
-        sections["X"] = ("MECHANISMS FROM OUTSIDE THE FIELD. The gap, in neutral words: " + restated + "\n" + "\n".join(
-            f"[X{i}] ({item['field']}) {item['rec'].title} ({item['rec'].year or 'n.d.'}, cited {item['rec'].citation_count or 0}×): "
-            f"{(item['rec'].abstract or item['rec'].tldr or '')[:340]}" for i, item in enumerate(outside, start=1)))
-        for i, item in enumerate(outside, start=1):
-            index[f"X{i}"] = paper_spark("outside", f"From {item['field']}", item["rec"], item["id"])
+    # ── [D] [B] [X] the gap read for its cause, the beliefs behind it, and the same problem in other disciplines ──
+    reading = await read_gap(ctx, "\n\n".join([core_text(core), *(sections[k] for k in ("K", "T") if k in sections)]))
+    analysis: dict = {}
+    outside: list[dict] = []
+    if reading:
+        sections["D"] = ("THE GAP, READ FOR ITS CAUSE:\n"
+                         f"- Why it exists: {reading.root_cause.strip()}\n- The wider problem it is an instance of: {reading.general_problem.strip()}\n"
+                         f"- The same problem in neutral words: {reading.abstract_problem.strip()}\n- DISSOLVE question: {reading.dissolve.strip()}")
+        beliefs = [b for b in reading.beliefs if b.belief.strip()][:5]
+        if beliefs:
+            sections["B"] = "BELIEFS THIS LINE OF WORK SHARES (each could be false):\n" + "\n".join(
+                f"[B{i}] {b.belief.strip()}" + (f" (shown by {b.held_by.strip()})" if b.held_by.strip() else "") + (f" If false: {b.if_false.strip()}" if b.if_false.strip() else "")
+                for i, b in enumerate(beliefs, start=1))
+            for i, b in enumerate(beliefs, start=1):
+                index[f"B{i}"] = {"kind": "belief", "label": "Drops a belief", "title": b.belief.strip(), "year": None, "url": "", "paper_id": None}
+        outside = await ground_analogues(ctx, reading.analogues, frontier.field_anchors(ctx), in_map | niche)
+        if outside:
+            lines = []
+            for i, item in enumerate(outside, start=1):
+                rec = item["rec"]
+                lines.append(f"[X{i}] ({item['field']}) {item['problem']} Solved there by: {item['mechanism']} Why it is the same problem: {item['why_same']}"
+                             + (f"\n    A paper from that field: {rec.title} ({rec.year or 'n.d.'}, cited {rec.citation_count or 0}×): {(rec.abstract or rec.tldr or '')[:260]}" if rec else ""))
+                index[f"X{i}"] = ({**paper_spark("outside", f"From {item['field']}", rec, item["id"]), "note": item["mechanism"]} if rec else
+                                  {"kind": "outside", "label": f"From {item['field']}", "title": item["mechanism"], "year": None, "url": "", "paper_id": None})
+            sections["X"] = "THE SAME PROBLEM IN OTHER DISCIPLINES (and how they solve it):\n" + "\n".join(lines)
+        analysis = {"root_cause": reading.root_cause.strip(), "general_problem": reading.general_problem.strip(), "abstract_problem": reading.abstract_problem.strip(),
+                    "dissolve": reading.dissolve.strip(), "beliefs": [{"belief": b.belief.strip(), "if_false": b.if_false.strip()} for b in beliefs],
+                    "analogues": [{"field": o["field"], "problem": o["problem"], "mechanism": o["mechanism"], "why_same": o["why_same"],
+                                   "paper": ({"title": o["rec"].title, "year": o["rec"].year, "url": o["rec"].url or ""} if o["rec"] else None)} for o in outside]}
 
     # ── [N] the reader's own notes ──
     if study:
@@ -440,7 +512,11 @@ async def gather(ctx: RunContext, request: dict) -> dict:
     for n, text in picked:
         index[f"A{n + 1}"] = {"kind": "angle", "label": "Angle", "title": text, "year": None, "url": "", "paper_id": None}
 
-    return {"core": "\n".join(core), "sections": sections, "index": index, "restated": restated, "outside": len(outside), "tensions": len(tensions[:6])}
+    return {"core": core_text(core), "sections": sections, "index": index, "analysis": analysis, "outside": len(outside), "tensions": len(tensions[:6])}
+
+
+def core_text(core: list[str]) -> str:
+    return "\n".join(core)
 
 
 def material_for(sparks: dict, route: str) -> str:
@@ -518,18 +594,25 @@ async def check(ctx: RunContext, idea: LLMIdea, target: dict, anchors: list[str]
     if not listed:
         out["note"] = "The search returned nothing to check this against."
         return out
+    # The papers that state the gap, and the nearest solved work, are what the idea starts from. A search will
+    # always find them, and they say nothing about whether the idea's own mechanism exists.
+    starts_from = list(dict.fromkeys(ref["title"] for ref in [target.get("paper"), *(target.get("also_in") or []), (target.get("near_solved") or {}).get("paper")]
+                                     if ref and ref.get("title")))
     result = await ctx.llm.structured(
         "gaps", LLMIdeaCheck,
         f"A research idea proposed for this open problem:\n<gap>{target['point']}</gap>\n\n"
-        f"<idea>\n{idea.title}\n{idea.pitch}\nMechanism: {idea.mechanism}\n</idea>\n\n"
-        f"Results of a search for work that already does this (numbered):\n{_listing(listed, 620)}\n\n"
-        "Decide:\n"
+        f"<idea>\n{idea.title}\n{idea.insight}\n{idea.pitch}\nMechanism: {idea.mechanism}\n</idea>\n\n"
+        + ("The gap was read off these papers, so the idea starts from them. They are its baseline, not prior work that does it:\n"
+           + "\n".join(f"- {t}" for t in starts_from) + "\n\n" if starts_from else "")
+        + f"Results of a search for work that already does this (numbered):\n{_listing(listed, 620)}\n\n"
+        "Judge the idea's DISTINGUISHING MECHANISM: the thing it does that the baseline does not.\n"
         "- 'done' if a result uses essentially this mechanism for this problem (give its number in solver_n);\n"
-        "- 'partly_done' if results do part of it: the same mechanism on a neighbouring problem, or this problem with a weaker "
-        "form of the mechanism. Then say in difference what the idea still adds over the closest one;\n"
-        "- 'novel' if nothing here does it.\n"
-        "List in findings only the results that do the idea ('same') or part of it ('partial'), with one line on exactly what "
-        "they do. A paper that merely works on the same topic is 'adjacent' and is left out.",
+        "- 'partly_done' only if a result already contains that distinguishing mechanism in part: the same mechanism on a "
+        "neighbouring problem, or a weaker form of it on this problem. Then say in difference what the idea still adds;\n"
+        "- 'novel' if no result contains it. A paper the idea builds on, improves or compares against is its baseline: that "
+        "the baseline exists does not make the idea partly done.\n"
+        "List in findings only the results that contain the distinguishing mechanism ('same') or part of it ('partial'), with "
+        "one line on exactly what they do. A paper that works on the same topic, or that the idea extends, is 'adjacent' and is left out.",
         system=_CHECK_SYSTEM, purpose="ideas_check", ctx=ctx.billing, max_tokens=2000,
     )
     closest = {}
@@ -566,7 +649,7 @@ async def _checked(ctx: RunContext, idea: LLMIdea, target: dict, anchors: list[s
 
 
 def _candidate_block(n: int, route: str, idea: LLMIdea, found: dict) -> str:
-    lines = [f"[{n}] {idea.title} (route: {route})", f"    {idea.pitch}", f"    Mechanism: {idea.mechanism}"]
+    lines = [f"[{n}] {idea.title} (route: {route})", *([f"    Insight: {idea.insight}"] if idea.insight.strip() else []), f"    {idea.pitch}", f"    Mechanism: {idea.mechanism}"]
     if idea.correspondence.strip():
         lines.append(f"    Correspondence: {idea.correspondence}")
     if idea.claim.strip():
@@ -589,13 +672,17 @@ async def review(ctx: RunContext, sparks: dict, candidates: list[tuple[str, LLMI
         + "Review each candidate as you would a submission.\n"
         "- constructive: true only if the idea changes how something is computed, learned or proven. A benchmark, an evaluation "
         "protocol, an audit or a demonstration that existing methods fail is not constructive, however useful.\n"
+        "- patch: true if the idea is essentially a system named in the gap, or its closest work, with a component, rule, gate "
+        "or test added. False if its core mechanism would still make sense had those systems never existed.\n"
         "- objection: the single strongest reason it would be rejected or fail, specific to this mechanism (not “needs more experiments”).\n"
+        "- objection_kind: soundness, testability, novelty or significance.\n"
         "- severity: fatal, serious or minor, as defined in the schema.\n"
         "- trivial_baseline: a much simpler method that would plausibly bring the same benefit, if there is one.\n"
-        "- fix: for a serious objection or a trivial baseline, the change to the MECHANISM that would answer it.\n"
-        "- novelty, soundness, significance: 1 to 5.\n"
-        "Then rank all candidates, best first, judging each as a whole: a new mechanism with a clear test beats a safe increment, "
-        "and an idea the closest work nearly covers ranks low however well it is written.",
+        "- fix: for a soundness or testability objection, how the CORE of the mechanism could change to answer it. Never a part to add.\n"
+        "- novelty, soundness, significance, simplicity: 1 to 5.\n"
+        "Then rank all candidates, best first, the way a programme chair picks what to highlight: a new way to pose the problem, or "
+        "one clear mechanism from somewhere unexpected, with a test that could fail, comes first. A patch on an existing system "
+        "ranks below any sound non-patch, however careful it is. An elaborate idea ranks below a simple one of equal promise.",
         system=_REVIEW_SYSTEM, purpose="ideas_review", ctx=ctx.billing, max_tokens=5000,
     )
     reviews = {r.n - 1: r for r in result.reviews if 1 <= r.n <= len(candidates)}
@@ -613,10 +700,12 @@ async def revise(ctx: RunContext, sparks: dict, route: str, idea: LLMIdea, found
         f"A tough reviewer's strongest objection ({verdict.severity}): {verdict.objection}\n"
         + (f"A simpler method the reviewer says would do as well: {verdict.trivial_baseline}\n" if verdict.trivial_baseline.strip() else "")
         + (f"The reviewer's suggested direction for a fix: {verdict.fix}\n" if verdict.fix.strip() else "")
-        + "\nRevise the MECHANISM so that the objection no longer holds and the simpler method would not do as well. Keep what is new "
-        "about the idea. Do not answer by adding an evaluation, a caveat or a larger experiment: the mechanism itself has to change. "
-        "Return the whole idea after the change, with its experiment, risk, kill and queries updated to match, and say in `change` "
-        "what you changed. If the objection cannot be answered without turning this into a different or weaker idea, set repaired to false.\n\n"
+        + "\nRevise the CORE of the mechanism so that the objection no longer holds. Keep the insight. The revised idea must be "
+        "no more complicated than the original: change or remove a part, do not add one. A gate, a test, a fallback, an extra "
+        "loss or a second pathway added to save the idea is not a revision, and neither is an evaluation, a caveat or a larger "
+        "experiment. Return the whole idea after the change, with its experiment, risk, kill and queries updated to match, and "
+        "say in `change` what you changed or removed. If the objection can only be answered by adding machinery, or by turning "
+        "this into a different or weaker idea, set repaired to false.\n\n"
         f"{_RESOURCE_NOTE[resources]}",
         system=_SYSTEM, purpose="ideas_revise", ctx=ctx.billing, max_tokens=5000,
     )
@@ -640,7 +729,7 @@ def _origin(request: dict) -> dict:
 
 def sparks_of(idea: LLMIdea, index: dict[str, dict]) -> list[dict]:
     """What the idea was made of: the tagged items it names, in the order a reader cares about. Only tags that exist count."""
-    text = " ".join([idea.why_it_could_work, idea.correspondence, idea.mechanism, idea.claim, idea.pitch])
+    text = " ".join([idea.why_it_could_work, idea.correspondence, idea.mechanism, idea.claim, idea.pitch, idea.insight])
     tags = list(dict.fromkeys([*idea.rests_on, *(t.upper() for t in re.findall(r"\[([A-Za-z]\d{1,2})\]", text))]))
     found = [{"tag": t, **index[t]} for t in tags if t in index]
     found.sort(key=lambda s: _SPARK_ORDER.index(s["kind"]))
@@ -649,7 +738,7 @@ def sparks_of(idea: LLMIdea, index: dict[str, dict]) -> list[dict]:
 
 def _stored(route: str, idea: LLMIdea, target: dict, found: dict, index: dict[str, dict]) -> dict:
     return {
-        "id": new_id("d"), "title": idea.title.strip().rstrip("."), "pitch": idea.pitch.strip(), "route": route,
+        "id": new_id("d"), "title": idea.title.strip().rstrip("."), "insight": idea.insight.strip(), "pitch": idea.pitch.strip(), "route": route,
         "gap": target["point"], "gap_title": target.get("title") or "", "mechanism": idea.mechanism.strip(),
         "correspondence": idea.correspondence.strip(), "claim": idea.claim.strip(),
         "why_it_could_work": idea.why_it_could_work.strip(), "why_not_done": idea.why_not_done.strip(), "experiment": idea.experiment.strip(),
@@ -663,14 +752,14 @@ async def run(ctx: RunContext, options: dict) -> dict:
     db, wid = ctx.db, ctx.wid
     request = resolve(db, wid, options)
     targets, resources = request["targets"], request["resources"]
-    ctx.progress("Gathering what an idea can be made of", 0.04)
+    ctx.progress("Reading the gap for its cause and gathering what an idea can be made of", 0.04)
     sparks = await gather(ctx, request)
     index = sparks["index"]
     ctx.log(f"Sparks gathered: {sum(1 for t in index if t[0] == 'K')} key papers, {sparks['tensions']} disagreements, "
-            f"{sum(1 for t in index if t[0] == 'M')} methods from other parts of the map, {sparks['outside']} from outside the field"
-            + (f" (the gap in neutral words: {sparks['restated']})" if sparks["restated"] else "") + ".")
+            f"{sum(1 for t in index if t[0] == 'M')} methods from other parts of the map, {sparks['outside']} analogues from other disciplines"
+            + (f". Why the gap exists: {sparks['analysis']['root_cause']}" if sparks["analysis"] else "."))
 
-    ctx.progress("Proposing along four routes", 0.15)
+    ctx.progress("Proposing along five routes", 0.2)
     proposed = await propose(ctx, sparks, resources)
     if not proposed:
         raise LLMError("The model proposed nothing usable for this gap. Try again, or study the gap first so the ideas can build on your notes.")
@@ -718,11 +807,16 @@ async def run(ctx: RunContext, options: dict) -> dict:
         else:
             ranked.append((route, idea, target, found, verdict))
 
-    # The best few with a serious objection, or a simpler method that would do as well, change their mechanism once.
+    # A serious objection that the mechanism would not work, or could not be tested, earns one revision of the core.
+    # An objection about novelty does not: answering "this is close to X" by adding parts to look different is how
+    # ideas turn into patches, so such an idea keeps its objection and ranks after the others.
     def needs_work(verdict: LLMIdeaReview | None) -> bool:
-        return bool(verdict and (verdict.severity == "serious" or verdict.trivial_baseline.strip()))
+        return bool(verdict and verdict.severity == "serious")
 
-    to_revise = [k for k, item in enumerate(ranked[:KEPT + 2]) if needs_work(item[4])][:MAX_REVISED]
+    def repairable(verdict: LLMIdeaReview | None) -> bool:
+        return needs_work(verdict) and verdict.objection_kind in ("soundness", "testability")
+
+    to_revise = [k for k, item in enumerate(ranked[:KEPT + 2]) if repairable(item[4])][:MAX_REVISED]
     revised: dict[int, tuple[LLMIdea, str, dict] | None] = {}
     if to_revise:
         ctx.progress(f"Revising {len(to_revise)} idea{'s' if len(to_revise) != 1 else ''} against the reviewer's objection", 0.76)
@@ -746,11 +840,11 @@ async def run(ctx: RunContext, options: dict) -> dict:
     kept = []
     for k, (route, idea, target, found, verdict) in enumerate(ranked):
         outcome = revised.get(k)
-        note = {"reviewed": reviewed, "objection": "", "severity": "", "trivial_baseline": "", "novelty": None, "soundness": None, "significance": None,
-                "revised": False, "change": "", "standing": False}
+        note = {"reviewed": reviewed, "objection": "", "kind": "", "severity": "", "trivial_baseline": "", "patch": False, "novelty": None, "soundness": None,
+                "significance": None, "simplicity": None, "revised": False, "change": "", "standing": False}
         if verdict:
-            note.update(objection=verdict.objection.strip(), severity=verdict.severity, trivial_baseline=verdict.trivial_baseline.strip(),
-                        novelty=verdict.novelty, soundness=verdict.soundness, significance=verdict.significance)
+            note.update(objection=verdict.objection.strip(), kind=verdict.objection_kind, severity=verdict.severity, trivial_baseline=verdict.trivial_baseline.strip(),
+                        patch=verdict.patch, novelty=verdict.novelty, soundness=verdict.soundness, significance=verdict.significance, simplicity=verdict.simplicity)
         if outcome:
             new_idea, change, new_found = outcome
             if new_found["verdict"] == "done":  # the repair walked into existing work
@@ -763,7 +857,9 @@ async def run(ctx: RunContext, options: dict) -> dict:
         item = _stored(route, idea, target, found, index)
         item["review"] = note
         kept.append(item)
-    kept.sort(key=lambda item: item["review"]["standing"])  # stable: the reviewer's order holds within each group
+    # Stable, so the reviewer's order holds within each group: first the ideas that stand on their own, then the patches
+    # on existing systems, then the ones with a serious objection nobody answered.
+    kept.sort(key=lambda item: (item["review"]["standing"], item["review"]["patch"]))
     surplus, kept = kept[KEPT:], kept[:KEPT]
 
     stats = {"candidates": len(proposed), "kept": len(kept), "done": sum(1 for d in dropped if d["reason"] == "done"),
@@ -771,7 +867,7 @@ async def run(ctx: RunContext, options: dict) -> dict:
              "weak": sum(1 for item in kept if item["check"]["thin"] or item["check"]["verdict"] == "unchecked"), "reviewed": reviewed,
              "outranked": len(surplus)}
     batch = {"id": new_id("i"), "origin": _origin(request), "ideas": kept, "dropped": dropped, "candidates": len(proposed), "outranked": [s["title"] for s in surplus],
-             "sparks": {"outside": sparks["outside"], "tensions": sparks["tensions"], "restated": sparks["restated"]},
+             "sparks": {"outside": sparks["outside"], "tensions": sparks["tensions"]}, "analysis": sparks["analysis"],
              "search_trouble": sorted(ctx.notes.get("search_trouble") or []), "created_at": now_iso()}
     db.save_idea_batch(wid, batch)
     ctx.emit({"type": "ideas_done", "id": batch["id"]})
@@ -783,7 +879,8 @@ async def run(ctx: RunContext, options: dict) -> dict:
 
 def idea_as_text(idea: dict) -> str:
     """A stored idea as the text the stress test reads."""
-    return (f"{idea['title']}\n\n{idea['pitch']}\n\nThe gap it addresses: {idea['gap']}\n\nMechanism: {idea['mechanism']}\n\n"
+    return (f"{idea['title']}\n\n" + (f"{idea['insight']}\n\n" if idea.get("insight") else "")
+            + f"{idea['pitch']}\n\nThe gap it addresses: {idea['gap']}\n\nMechanism: {idea['mechanism']}\n\n"
             + (f"Correspondence: {idea['correspondence']}\n\n" if idea.get("correspondence") else "")
             + (f"Claim: {idea['claim']}\n\n" if idea.get("claim") else "")
             + f"Why it could work: {idea['why_it_could_work']}\n\nFirst experiment: {idea['experiment']}")

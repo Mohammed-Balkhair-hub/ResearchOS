@@ -770,10 +770,14 @@ def test_ideas_are_proposed_for_a_gap_searched_for_and_the_stress_test_knows_the
     for pid, result in ((pool[0], "91.2% on StubSet-1, slow."), (pool[1], "88.0% on StubSet-1, real time.")):
         db.save_matrix_row(wid, pid, {"method": "Stub method.", "datasets": ["StubSet-1"], "results": result, "limitations": "Stub limitation."}, "fulltext", "fake")
 
-    # Ideas for one gap: four routes, each given the gap, what must not be proposed, and the sparks for its own move.
+    # Ideas for one gap. First the gap is read for its cause, the beliefs behind it and the same problem in other
+    # disciplines; then five routes propose, each given the gap, that reading, and the sparks for its own move.
     ctx, events = _ctx(db, llm, sources, wid, "ideas")
     asyncio.run(pipeline.run_ideas(ctx, {"subproblem_id": sub["id"], "gap": gap["point"]}))
+    reading = llm.prompts["ideas_read"]
+    assert "[G1] Stub open aspect A." in reading and "\n[K1] " in reading and "analogues" in reading and "\n[M1] " not in reading
     asked = {route: llm.prompts[f"ideas_{route}"] for route in ideas.ROUTES}
+    assert list(asked) == ["dissolve", "port", "invert", "collapse", "derive"]
     for route, prompt in asked.items():
         for needle in (
             "[G1] Stub open aspect A.", "how open: Wide open; stated by 2 papers, each in its own words", f"stated by {gap['paper']['title']}",
@@ -781,50 +785,73 @@ def test_ideas_are_proposed_for_a_gap_searched_for_and_the_stress_test_knows_the
             "ALREADY SOLVED in this sub-problem (do not propose these again):", "RULED OUT (looked open until a search found the paper that does it; do not propose these):",
             "- Stub open aspect C, already solved elsewhere. Done by", "Other open points of this sub-problem (context, not targets):",
             "HOW THE KEY PAPERS OF THIS NICHE WORK:\n[K1] ", "ANGLES worth a try", "RESOURCES: ordinary academic compute", "A benchmark, an evaluation protocol",
+            "THE GAP, READ FOR ITS CAUSE:\n- Why it exists: Stub: the methods assume the input never changes.", "- DISSOLVE question: Stub: what if nothing had to be stored?",
+            "It is NOT a patch.", "`insight` is the heart of it",
         ):
             assert needle in prompt, (route, needle)
         assert "[G2]" not in prompt and "THE RESEARCHER'S OWN NOTES" not in prompt and "ALREADY PROPOSED for this gap" not in prompt and "make the gap measurable" not in prompt.lower()
-    assert "YOUR MOVE: REMOVE A SHARED ASSUMPTION" in asked["invert"] and "YOUR MOVE: REPLACE A HEURISTIC" in asked["derive"]
+    assert "YOUR MOVE: MAKE THE GAP DISAPPEAR" in asked["dissolve"] and "YOUR MOVE: DROP A BELIEF" in asked["invert"] and "YOUR MOVE: REPLACE A HEURISTIC" in asked["derive"]
+    # The beliefs go to the routes that break them; an empty one the model returned is not shown.
+    assert "\n[B1] Stub belief: the input never changes. (shown by K1) If false: Stub: updates become free." in asked["invert"]
+    assert "\n[B1] " in asked["dissolve"] and "\n[B2] " not in asked["invert"] and "\n[B1] " not in asked["derive"]
+    # The analogues go to the routes that borrow. Each was looked up: one came back with a paper from its
+    # discipline, one did not and stays a lead. A result that is about this field after all is not "another discipline".
+    assert "THE SAME PROBLEM IN OTHER DISCIPLINES" in asked["port"]
+    assert "\n[X1] (control theory) Stub: tracking a drifting state. Solved there by: Stub: a recursive filter. Why it is the same problem: Stub: both track a moving target." in asked["port"]
+    assert "A paper from that field: Circuit Discovery Attribution study number" in asked["port"] and "\n[X2] (statistics) Stub: deciding when data has changed." in asked["port"]
+    assert asked["port"].count("A paper from that field:") == 1 and "\n[X1] " in asked["dissolve"] and "\n[X1] " not in asked["invert"]
     # The disagreement and the shared results reach the routes that work from them, in the papers' own words.
-    assert "\n[T1] " in asked["collapse"] and "criticises" in asked["collapse"] and "\n[T1] " not in asked["port"] and "“Unlike [1], which breaks on long inputs, we stay stable.”" in asked["invert"]
+    assert "\n[T1] " in asked["collapse"] and "criticises" in asked["collapse"] and "\n[T1] " not in asked["port"]
+    assert "“Unlike [1], which breaks on long inputs, we stay stable.”" in asked["invert"]
     assert "\n[R1] On StubSet-1:" in asked["collapse"] and "91.2% on StubSet-1, slow." in asked["collapse"] and "\n[R1] " in asked["derive"] and "\n[R1] " not in asked["port"]
-    # Only the port route is shown mechanisms from elsewhere: other sub-problems, and another discipline, found by
-    # restating the gap without the field's words. A result that is about this field after all is not "outside".
     assert "SOLVED IN OTHER SUB-PROBLEMS of this field:\n[S1] (Synthetic Sub-Problem" in asked["port"] and "\n[S1] " not in asked["invert"]
-    assert "MECHANISMS FROM OUTSIDE THE FIELD. The gap, in neutral words: Stub: keep an estimate consistent while its inputs change." in asked["port"]
-    assert "\n[X1] (control theory) Circuit Discovery Attribution study number" in asked["port"] and "\n[X1] " not in asked["collapse"]
-    assert "sparse autoencoders" not in "\n".join(line.lower() for line in asked["port"].split("\n") if line.startswith("[X"))
-    assert "- Stub open aspect A." in llm.prompts["ideas_analogy"]
 
     # Six candidates (the same idea twice counts once). Each is searched for; then one reviewer reads the survivors
-    # side by side with what the search found, and the best with a serious objection change their mechanism once.
+    # side by side with what the search found.
     batch = db.idea_batches(wid)[0]
     assert batch["candidates"] == 6 and batch["origin"]["kind"] == "gap" and batch["origin"]["subproblem_name"] == sub["name"] and batch["origin"]["resources"] == "full"
-    assert batch["origin"]["gaps"] == [{"point": gap["point"], "title": gap["title"]}] and batch["sparks"]["tensions"] == 1 and batch["sparks"]["outside"] >= 1
+    assert batch["origin"]["gaps"] == [{"point": gap["point"], "title": gap["title"]}] and batch["sparks"] == {"outside": 2, "tensions": 1}
+    # How the gap was read is kept with the ideas, so the reader can see the thinking they came from.
+    read = batch["analysis"]
+    assert read["root_cause"] == "Stub: the methods assume the input never changes." and read["beliefs"] == [{"belief": "Stub belief: the input never changes.", "if_false": "Stub: updates become free."}]
+    assert [(a["field"], bool(a["paper"])) for a in read["analogues"]] == [("control theory", True), ("statistics", False)]
+    # The papers the gap was read off are where an idea starts. The search is told so: finding them is not finding prior work.
+    looked = llm.prompts["ideas_check"]
+    assert "<gap>Stub open aspect A.</gap>" in looked and "They are its baseline, not prior work that does it:" in looked and f"- {gap['paper']['title']}" in looked
+    assert "DISTINGUISHING MECHANISM" in looked
     panel = llm.prompts["ideas_review"]
-    assert "CANDIDATE IDEAS for the target gap" in panel and "(route: invert)" in panel and "A search of" in panel and "already done" not in panel.split("CANDIDATE IDEAS")[1]
+    assert "CANDIDATE IDEAS for the target gap" in panel and "(route: dissolve)" in panel and "Insight: Stub: the field stores what it could recompute." in panel
+    assert "A search of" in panel and "already done" not in panel.split("CANDIDATE IDEAS")[1].split("Review each candidate")[0] and "A patch on an existing system" in panel
+
     repaired, clean, standing = batch["ideas"]  # the reviewer's order, then the one whose objection still stands
+    # A mechanism that would not work as described changes its core once, and is searched for again.
     assert (repaired["title"], repaired["route"]) == ("Stub idea ported from outside, repaired", "port")
-    assert repaired["review"] == {"reviewed": True, "objection": "Stub: the borrowed step is unstable here.", "severity": "serious", "trivial_baseline": "",
-                                  "novelty": 5, "soundness": 2, "significance": 4, "revised": True, "change": "Stub: constrained the borrowed step.", "standing": False}
-    assert repaired["correspondence"] == "Stub: their state becomes our scene." and repaired["check"]["verdict"] == "novel"  # searched for again after the change
+    assert repaired["review"] == {"reviewed": True, "objection": "Stub: the borrowed step is unstable here.", "kind": "soundness", "severity": "serious",
+                                  "trivial_baseline": "", "patch": False, "novelty": 5, "soundness": 2, "significance": 4, "simplicity": 4,
+                                  "revised": True, "change": "Stub: constrained the borrowed step.", "standing": False}
+    assert repaired["correspondence"] == "Stub: their state becomes our scene." and repaired["check"]["verdict"] == "novel"
     revision = llm.prompts["ideas_revise"]
-    assert "A tough reviewer's strongest objection" in revision and "the mechanism itself has to change" in revision
-    assert (clean["title"], clean["route"], clean["gap"], clean["gap_title"]) == ("Stub idea: a fresh mechanism", "invert", gap["point"], gap["title"])
+    assert "A tough reviewer's strongest objection" in revision and "change or remove a part, do not add one" in revision
+    assert (clean["title"], clean["route"], clean["gap"], clean["gap_title"]) == ("Stub idea: a fresh mechanism", "dissolve", gap["point"], gap["title"])
+    assert clean["insight"] == "Stub: the field stores what it could recompute."
     assert clean["check"]["verdict"] == "novel" and clean["check"]["screened"] >= ideas.THIN_SEARCH and not clean["check"]["thin"] and clean["critique"] is None
     assert clean["check"]["queries"][0].startswith("sparse autoencoders features") and clean["check"]["queries"][1] == "dictionary learning features"
-    assert clean["review"]["severity"] == "minor" and not clean["review"]["revised"] and not clean["review"]["standing"]
+    assert clean["review"]["severity"] == "minor" and not clean["review"]["revised"] and not clean["review"]["standing"] and not clean["review"]["patch"]
     # What an idea was made of: the tagged items it names. A tag that does not exist is not shown.
-    assert [s["kind"] for s in clean["sparks"]] == ["angle", "paper"] and clean["sparks"][0]["title"] in ideas.ANGLES and clean["sparks"][1]["tag"] == "K1"
+    assert [s["kind"] for s in clean["sparks"]] == ["belief", "angle", "paper"] and clean["sparks"][0]["title"] == "Stub belief: the input never changes."
+    assert clean["sparks"][1]["title"] in ideas.ANGLES and clean["sparks"][2]["tag"] == "K1"
+    # An objection about novelty is not answered by adding parts to look different: the idea keeps it, is marked as a
+    # patch on an existing system, and comes last. Only the unsound one was sent for revision.
     assert standing["title"] == "Stub idea that is partly done" and standing["route"] == "collapse" and standing["gap"] == gap["point"]  # a gap number out of range is tolerated
     assert standing["check"]["verdict"] == "partly_done" and standing["check"]["difference"] == "Stub: the other half is new." and standing["check"]["closest"][0]["overlap"] == "Stub: covers half."
-    assert standing["review"]["standing"] and standing["review"]["trivial_baseline"] == "Stub: nearest neighbour." and not standing["review"]["revised"]
+    assert standing["review"]["standing"] and standing["review"]["patch"] and standing["review"]["kind"] == "novelty" and not standing["review"]["revised"]
+    assert llm.calls.count("ideas_revise") == 1
     # Nothing is dropped in silence: each one says why.
     reasons = {d["title"]: d for d in batch["dropped"]}
     assert {t: d["reason"] for t, d in reasons.items()} == {"Stub idea that is already done": "done", "Stub idea that only audits": "evaluation", "Stub idea with a fatal flaw": "review"}
     assert reasons["Stub idea that is already done"]["done_by"]["overlap"] == "Stub: this paper does it." and reasons["Stub idea with a fatal flaw"]["note"] == "Stub: the mechanism cannot work."
-    assert {"type": "ideas_done", "id": batch["id"]} in events and {"ideas_analogy", "ideas_invert", "ideas_port", "ideas_collapse", "ideas_derive", "ideas_check", "ideas_review", "ideas_revise"} <= set(llm.calls)
-    assert "<gap>Stub open aspect A.</gap>" in llm.prompts["ideas_check"]
+    assert {"type": "ideas_done", "id": batch["id"]} in events
+    assert {"ideas_read", "ideas_dissolve", "ideas_port", "ideas_invert", "ideas_collapse", "ideas_derive", "ideas_check", "ideas_review", "ideas_revise"} <= set(llm.calls)
 
     # Asking again for the same gap goes somewhere else: the earlier ideas are listed as taken, and other angles are offered.
     first_angles = set(re.findall(r"^\[(A\d+)\] ", asked["invert"], flags=re.M))
@@ -897,10 +924,10 @@ def test_ideas_are_proposed_for_a_gap_searched_for_and_the_stress_test_knows_the
     # (gaps); proposing ideas and the review use the strongest (reasoning); neither is the chat's.
     used = {purpose: tier for purpose, tier in db.query("SELECT DISTINCT purpose, tier FROM llm_calls WHERE workspace_id=?", (wid,))}
     assert {k: used[k] for k in ("frontier_decompose", "frontier_assess", "frontier_merge", "frontier_verify", "frontier_explain", "frontier_brief",
-                                 "ideas_analogy", "ideas_invert", "ideas_port", "ideas_collapse", "ideas_derive", "ideas_check", "ideas_review", "ideas_revise",
-                                 "idea_critique")} == {
+                                 "ideas_read", "ideas_dissolve", "ideas_invert", "ideas_port", "ideas_collapse", "ideas_derive", "ideas_check", "ideas_review",
+                                 "ideas_revise", "idea_critique")} == {
         "frontier_decompose": "reasoning", "frontier_assess": "gaps", "frontier_merge": "gaps", "frontier_verify": "gaps",
-        "frontier_explain": "workhorse", "frontier_brief": "workhorse", "ideas_analogy": "lite", "ideas_invert": "reasoning", "ideas_port": "reasoning",
+        "frontier_explain": "workhorse", "frontier_brief": "workhorse", "ideas_read": "reasoning", "ideas_dissolve": "reasoning", "ideas_invert": "reasoning", "ideas_port": "reasoning",
         "ideas_collapse": "reasoning", "ideas_derive": "reasoning", "ideas_check": "gaps", "ideas_review": "reasoning", "ideas_revise": "reasoning",
         "idea_critique": "reasoning"}
     assert "chat" not in used.values()
@@ -1287,6 +1314,134 @@ def test_a_reading_plan_is_as_long_as_the_niche_needs_and_never_over_the_ceiling
     asyncio.run(study.build_plan(ctx, sid, fetch=False))
     plain = study.study_out(db, wid, sid)
     assert 1 <= len(plain["papers"]) <= 20 and "without a model" in plain["plan_rationale"]
+
+
+def test_what_the_reader_did_with_a_paper_follows_it_into_every_study_and_workspace(db, tmp_path):
+    a = db.create_workspace("A", "sparse autoencoders", "", {})
+    b = db.create_workspace("B", "circuit discovery", "", {})
+    paper = db.upsert_paper(PaperRecord(title="A paper that two studies in two workspaces both need", year=2025, doi="10.1/shared"))
+    other = db.upsert_paper(PaperRecord(title="A paper that only the second study has on its plan", year=2025, doi="10.1/other"))
+    first = study.create(db, a, None, "Features split when the dictionary grows", None)
+    second = study.create(db, b, None, "Attribution is unstable across random seeds", None)
+    db.add_study_paper(first, paper)
+    db.add_study_paper(second, paper)
+    db.add_study_paper(second, other)
+
+    # Read and annotated in one study: read and annotated in the other, in another workspace.
+    db.set_study_paper(first, paper, status="done", note="The ablation in section 4 is the part to reuse.", stage="core")
+    there = {p["id"]: p for p in db.study_papers(second)}
+    assert (there[paper]["read_status"], there[paper]["study_note"]) == ("done", "The ablation in section 4 is the part to reuse.")
+    assert there[other]["read_status"] == "todo" and there[paper]["stage"] == "context"  # where it sits on a plan stays that plan's business
+    assert [s["done_count"] for s in db.list_studies(b)] == [1]
+    shown = study.study_out(db, b, second)
+    held = next(p for p in shown["papers"] if p["paper_id"] == paper)
+    assert held["status"] == "done" and held["note"].startswith("The ablation") and shown["done_count"] == 1
+    assert held["also_in"] == [{"study_id": first, "title": "Features split when the dictionary grows", "workspace_id": a, "workspace_name": "A"}]
+    assert next(p for p in shown["papers"] if p["paper_id"] == other)["also_in"] == []
+
+    # A plan built later that includes the paper finds it already read, with its notes. Nothing has to be copied.
+    third = study.create(db, b, None, "A third question that needs the same paper", None)
+    db.set_study_plan(third, [{"paper_id": paper, "stage": "foundations", "depth": "deep", "why": "It defines the setting.", "look_for": ""}])
+    arrived = db.study_papers(third)[0]
+    assert (arrived["read_status"], arrived["study_note"], arrived["stage"]) == ("done", "The ablation in section 4 is the part to reuse.", "foundations")
+    # A change anywhere is a change everywhere, in both directions.
+    db.set_study_paper(third, paper, status="reading", note="The ablation in section 4 is the part to reuse.\n\nAlso check appendix B.")
+    assert db.study_papers(first)[0]["read_status"] == "reading" and db.study_papers(first)[0]["study_note"].endswith("Also check appendix B.")
+    # A paper the reader has worked on stays on a plan that is rebuilt without it; an untouched one goes.
+    item = {"stage": "core", "depth": "read", "why": "", "look_for": ""}
+    db.set_study_plan(third, [{"paper_id": paper, **item}, {"paper_id": other, **item}])
+    db.set_study_plan(third, [])
+    assert [p["id"] for p in db.study_papers(third)] == [paper]
+    # Deleting a study does not delete what was learned from its papers.
+    db.delete_study(a, first)
+    assert db.reading(paper)["status"] == "reading" and len(db.studies_holding(paper)) == 2
+
+    # Two library records that turn out to be one work: the record follows, with the further status and both notes.
+    twin = db.upsert_paper(PaperRecord(title="The same work under an earlier title, before the two were linked", year=2024, doi="10.1/twin"))
+    db.set_reading(twin, status="done", note="Read the preprint.")
+    db._merge_papers(paper, twin)
+    assert db.reading(paper) | {"updated_at": None} == {"status": "done", "updated_at": None,
+                                                         "note": "The ablation in section 4 is the part to reuse.\n\nAlso check appendix B.\n\n---\n\nRead the preprint."}
+    assert db.reading(twin) == {"status": "todo", "note": "", "updated_at": None}
+
+    # A library from before this: status and notes were kept per study. Opening it folds them into the paper's record:
+    # the furthest status counts, and notes from different studies are joined under the study they came from.
+    old = Database(tmp_path / "older.sqlite3")
+    w = old.create_workspace("W", "q", "", {})
+    pid = old.upsert_paper(PaperRecord(title="A paper read in one study and annotated in another, long ago", year=2023, doi="10.1/old"))
+    quiet = old.upsert_paper(PaperRecord(title="A paper nobody has touched in any study of this library", year=2023, doi="10.1/quiet"))
+    s1, s2 = old.create_study(w, "First study", "gap one", None), old.create_study(w, "Second study", "gap two", None)
+    for sid in (s1, s2):
+        old.add_study_paper(sid, pid)
+    old.add_study_paper(s1, quiet)
+    old.execute("UPDATE study_papers SET status='done', note='Key result in table 2.' WHERE study_id=? AND paper_id=?", (s1, pid))
+    old.execute("UPDATE study_papers SET status='reading', note='Compare with our baseline.' WHERE study_id=? AND paper_id=?", (s2, pid))
+    old.execute("DELETE FROM reading")
+    old.execute("PRAGMA user_version = 0")
+    old.close()
+    reopened = Database(tmp_path / "older.sqlite3")
+    record = reopened.reading(pid)
+    assert record["status"] == "done" and record["note"] == "*From the study “First study”*\n\nKey result in table 2.\n\n---\n\n*From the study “Second study”*\n\nCompare with our baseline."
+    assert reopened.reading(quiet)["status"] == "todo" and {p["read_status"] for p in reopened.study_papers(s2)} == {"done"}
+    reopened.set_study_paper(s2, pid, status="todo")
+    reopened.close()
+    assert Database(tmp_path / "older.sqlite3").reading(pid)["status"] == "todo"  # folded once; the reader's later change is not undone
+
+
+def test_a_study_can_cover_a_gap_a_sub_problem_or_the_whole_field(db):
+    config.reset_cache()
+    config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
+    llm, sources = FakeLLM(db), FakeSources()
+    wid = db.create_workspace("Interpretability", "sparse autoencoders interpretability", "", {"max_seeds": 8, "max_nodes": 20})
+    with pytest.raises(ValueError, match="Build the map first"):
+        study.create(db, wid, None, None, None, level="field")
+    ctx, _ = _ctx(db, llm, sources, wid, "build")
+    asyncio.run(pipeline.run_build(ctx, {"skip_audit": True, "skip_extract": True}))
+    ctx, _ = _ctx(db, llm, sources, wid, "gaps")
+    asyncio.run(pipeline.run_gaps(ctx, {}))
+    sub = db.subproblems(wid)[0]
+
+    one_gap = study.create(db, wid, sub["id"], sub["open"][0]["point"], None)
+    whole_sub = study.create(db, wid, sub["id"], None, None)
+    field = study.create(db, wid, None, None, None, level="field")
+    levels = {s["id"]: study.summary_out(s)["level"] for s in db.list_studies(wid)}
+    assert levels == {one_gap: "gap", whole_sub: "subproblem", field: "field"}
+    assert db.get_study(wid, field)["title"] == "The field: Interpretability" and db.get_study(wid, field)["gap"] == "The field as a whole: sparse autoencoders interpretability"
+    # Studies made before the levels were named are recognised by how they were created.
+    assert study.level_of({"data": {}, "subproblem": {"name": "X"}, "gap": "The open problems in X: a; b."}) == "subproblem"
+    assert study.level_of({"data": {}, "subproblem": {"name": "X"}, "gap": "One open aspect of X."}) == "gap"
+
+    # A plan for the field is not searched for like a gap. Its candidates are what the map's papers build on, the scan's
+    # key papers and the papers behind its gaps, and recent fast-rising work, each with the reason it is a candidate.
+    searches = sources.search_calls
+    ctx, events = _ctx(db, llm, sources, wid, "study_plan")
+    asyncio.run(pipeline.run_study_plan(ctx, {"study_id": field, "skip_extract": True}))
+    asked = llm.prompts["study_plan_field"]
+    for needle in ("<field>sparse autoencoders interpretability</field>", "Build the reading plan for the WHOLE FIELD", "candidate because:",
+                   "papers of this map build on it", "key paper of the sub-problem “Synthetic Sub-Problem", "states an open gap of “Synthetic Sub-Problem",
+                   "the papers that changed the field's direction", "- Synthetic Sub-Problem 1 (", "Open: Stub title 1"):
+        assert needle in asked, needle
+    assert sources.search_calls - searches <= 1  # one look for a survey; no niche search
+    planned = study.study_out(db, wid, field)
+    in_map = {p["id"] for p in db.workspace_papers(wid, include_hidden=True)}
+    assert planned["level"] == "field" and planned["planned"] and len(planned["papers"]) >= 3 and {p["paper_id"] for p in planned["papers"]} <= in_map
+    assert planned["plan_rationale"] and {"type": "study_updated", "id": field} in events
+    # The plan of a whole sub-problem is told to favour what changed its direction and what defines its gaps; a gap's plan is not.
+    asyncio.run(pipeline.run_study_plan(ctx, {"study_id": whole_sub, "skip_extract": True}))
+    assert "This plan is for a whole sub-problem, not one gap" in llm.prompts["study_plan"]
+    asyncio.run(pipeline.run_study_plan(ctx, {"study_id": one_gap, "skip_extract": True}))
+    assert "This plan is for a whole sub-problem" not in llm.prompts["study_plan"]
+    # A paper read while studying the gap is already read on the field's plan when both hold it.
+    both = {p["paper_id"] for p in planned["papers"]} & {p["id"] for p in db.study_papers(one_gap)}
+    if both:
+        pid = next(iter(both))
+        db.set_study_paper(one_gap, pid, status="done")
+        assert next(p for p in study.study_out(db, wid, field)["papers"] if p["paper_id"] == pid)["status"] == "done"
+    # Without a model the field's plan is made from the same signals, staged by the kind of reason.
+    bare = study.create(db, wid, None, None, "Field, no model", level="field")
+    llm.ready = lambda: False
+    asyncio.run(pipeline.run_study_plan(ctx, {"study_id": bare, "skip_extract": True}))
+    assert len(db.study_papers(bare)) >= 3 and "without a model" in study.study_out(db, wid, bare)["plan_rationale"]
 
 
 def test_workspaces_merge_into_a_new_one_with_each_paper_once_and_the_sources_left_alone(db):
@@ -1696,6 +1851,13 @@ def test_study_routes_matrix_editing_and_exports_over_http():
         db.save_idea_batch(ws["id"], {"id": "i2", "origin": {"kind": "gap"}, "ideas": [{"id": "d3", "title": "Three"}], "dropped": [], "created_at": "2026-01-02T00:00:00Z"})
         assert c.delete(f"{base}/ideas/i2").status_code == 204 and c.get(f"{base}/ideas").json() == []
         assert c.post(f"{base}/jobs", json={"kind": "brainstorm"}).status_code == 422
+
+        # A study of the whole field needs a map; the route says so, and makes one when there are papers.
+        empty = c.post("/api/workspaces", json={"query": "an empty workspace with no papers yet"}).json()
+        assert c.post(f"/api/workspaces/{empty['id']}/studies", json={"level": "field"}).status_code == 422
+        whole = c.post(f"{base}/studies", json={"level": "field"}).json()
+        assert whole["level"] == "field" and whole["gap"].startswith("The field as a whole:") and not whole["planned"]
+        assert c.delete(f"{base}/studies/{whole['id']}").status_code == 204
 
         # Merging: a preview, then a new workspace made from the sources, which stay.
         other = c.post("/api/workspaces", json={"query": "equivariant networks for molecular dynamics"}).json()

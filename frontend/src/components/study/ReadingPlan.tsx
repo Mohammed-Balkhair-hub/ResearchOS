@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { CheckCircle2, Circle, CircleDot, FileText, GraduationCap, ListChecks, NotebookPen, Plus, RefreshCw, Sparkles, TableProperties, Trash2 } from 'lucide-react';
-import type { ReadingDepth, ReadingStage, ReadingStatus, Study, StudyPaper } from '../../api/client';
+import { BookCopy, CheckCircle2, Circle, CircleDot, FileText, GraduationCap, ListChecks, NotebookPen, Plus, RefreshCw, Sparkles, TableProperties, Trash2 } from 'lucide-react';
+import type { ReadingDepth, ReadingStage, ReadingStatus, Study, StudyLevel, StudyPaper } from '../../api/client';
 import { BRAND } from '../../theme/tokens';
 import { fmtCompact } from '../../lib/format';
 import { useApp } from '../../lib/store';
@@ -14,6 +14,22 @@ const STAGES: { id: ReadingStage; title: string; hint: string }[] = [
   { id: 'evaluation', title: 'Benchmarks, surveys and critiques', hint: 'How the work is measured, and where it is questioned' },
   { id: 'context', title: 'Context', hint: 'Adjacent work worth a skim' },
 ];
+
+/** The same five stages mean something wider when the study is of the whole field. */
+const FIELD_STAGES: Partial<Record<ReadingStage, { title: string; hint: string }>> = {
+  foundations: { title: 'The papers that changed the field', hint: 'Each introduced an idea the rest is built on, in the order the ideas arrived' },
+  core: { title: 'The main lines of work today', hint: 'The papers that best stand for each important sub-problem' },
+  frontier: { title: 'Open fronts and trends', hint: 'Where the field is open and what is moving fastest' },
+  evaluation: { title: 'Surveys and benchmarks', hint: 'The overview' },
+};
+
+const PLAN_INTRO: Record<StudyLevel, string> = {
+  gap: 'ResearchOS searches this gap in depth, screens the candidates and keeps only the papers you need to master it: foundations, the state of the art, recent advances and the critiques. The size follows the gap, usually between ten and twenty-five papers and never more than thirty.',
+  subproblem:
+    'ResearchOS searches this sub-problem in depth and keeps the papers that changed its direction, the ones that define its open gaps, and the fastest-moving recent lines, rather than every method. Never more than thirty papers.',
+  field:
+    'This plan tells the story of the whole field: the papers that changed it, the main lines of work today, and where it is open and moving. It is made from what the papers in your map build on and from the frontier scan’s sub-problems and gaps, so scan the frontier first for the best plan. Usually twelve to twenty-two papers.',
+};
 
 const DEPTH: Record<ReadingDepth, { label: string; cls: string; hint: string }> = {
   deep: { label: 'Deep read', cls: 'bg-accent/20 text-ink', hint: 'Read closely, including method and experiments' },
@@ -68,9 +84,7 @@ export default function ReadingPlan({
               </>
             }
           >
-            ResearchOS searches this gap in depth, screens the candidates and keeps only the papers you need to master it: foundations,
-            the state of the art, recent advances and the critiques. The size follows the gap, usually between ten and twenty-five
-            papers and never more than thirty. It then fetches and reads them so the matrix and the tutor are ready. Expect a few
+            {PLAN_INTRO[study.level] ?? PLAN_INTRO.gap} It then fetches and reads them so the matrix and the tutor are ready. Expect a few
             minutes.{job && !planning ? ' Another job is running; start this when it has finished.' : ''}
           </EmptyState>
         )}
@@ -122,7 +136,8 @@ export default function ReadingPlan({
         </div>
       </section>
 
-      {STAGES.map((stage) => {
+      {STAGES.map((base) => {
+        const stage = { ...base, ...(study.level === 'field' ? FIELD_STAGES[base.id] : undefined) };
         const list = papers.filter((p) => p.stage === stage.id);
         if (list.length === 0) return null;
         const done = list.filter((p) => p.status === 'done').length;
@@ -207,6 +222,15 @@ function PlanRow({
             <span className="badge bg-surface-alt text-ink-2">
               <TableProperties size={11} aria-hidden="true" />
               In matrix
+            </span>
+          )}
+          {paper.also_in.length > 0 && (
+            <span
+              className="badge bg-surface-alt text-ink-2"
+              title={`Also on the plan of:\n${paper.also_in.map((s) => `${s.title} (${s.workspace_name})`).join('\n')}\n\nWhether you have read it, and your notes on it, are shared with ${paper.also_in.length === 1 ? 'that study' : 'those studies'}.`}
+            >
+              <BookCopy size={11} aria-hidden="true" />
+              Also in {paper.also_in.length} other {paper.also_in.length === 1 ? 'study' : 'studies'}
             </span>
           )}
           {paper.note.trim() && (

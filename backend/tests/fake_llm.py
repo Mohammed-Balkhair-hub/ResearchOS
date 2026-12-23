@@ -142,33 +142,42 @@ class FakeLLM(LLMClient):
             return {"goal": "Stub: what the field is after.", "approaches": ["Stub approach one.", "Stub approach two."], "settled": "Stub: what is settled.",
                     "active": "Stub: where the activity is.",
                     "terms": [{"term": "Stub open aspect", "meaning": "Stub: a placeholder gap."}, {"term": "quantum annealing", "meaning": "Not in the scan."}]}
-        if schema == "LLMAnalogy":
-            # One query that finds the test corpus's other community, one that finds nothing.
-            return {"problem": "Stub: keep an estimate consistent while its inputs change.",
-                    "queries": [{"field": "control theory", "query": "circuit discovery attribution"}, {"field": "statistics", "query": "zzz nothing matches this"}]}
+        if schema == "LLMGapAnalysis":
+            # Two analogues: one whose keywords find the test corpus's other community, one that finds nothing.
+            # One belief is empty, as a model sometimes returns: it must not become a spark.
+            return {"root_cause": "Stub: the methods assume the input never changes.", "general_problem": "Stub: keeping a model current.",
+                    "abstract_problem": "Stub: keep an estimate consistent while its inputs change.", "dissolve": "Stub: what if nothing had to be stored?",
+                    "beliefs": [{"belief": "Stub belief: the input never changes.", "held_by": "K1", "if_false": "Stub: updates become free."}, {"belief": " "}],
+                    "analogues": [
+                        {"field": "control theory", "problem": "Stub: tracking a drifting state.", "mechanism": "Stub: a recursive filter.",
+                         "why_same": "Stub: both track a moving target.", "query": "circuit discovery attribution"},
+                        {"field": "statistics", "problem": "Stub: deciding when data has changed.", "mechanism": "Stub: sequential testing.",
+                         "why_same": "Stub: both decide under drift.", "query": "zzz nothing matches this"}]}
         if schema == "LLMIdeas":
             gaps = [int(n) for n in re.findall(r"^\[G(\d+)\] ", prompt, flags=re.M)] or [1]
             angle = (re.findall(r"^\[(A\d+)\] ", prompt, flags=re.M) or ["A1"])[0]
             outside = (re.findall(r"^\[(X\d+)\] ", prompt, flags=re.M) or re.findall(r"^\[(M\d+)\] ", prompt, flags=re.M) or ["S1"])[0]
 
             def idea(title, pitch, **more):
-                return {"title": title, "pitch": pitch, "gap_n": gaps[0], "mechanism": "Stub: build it this way.", "why_it_could_work": "Stub: because of [K1].",
+                return {"title": title, "insight": "Stub: the field stores what it could recompute.", "pitch": pitch, "gap_n": gaps[0],
+                        "mechanism": "Stub: build it this way.", "why_it_could_work": "Stub: because of [K1].",
                         "why_not_done": "Stub: nobody tried.", "experiment": "Stub: laptop check." if "NO GPU" in prompt else "Stub: StubSet-1, baseline-A, accuracy.",
                         "risk": "Stub: it may not converge.", "kill": "Stub: no gain over baseline-A.", "queries": ["sparse autoencoders features", "dictionary learning features"], **more}
 
             # Each route answers with its own move. Between them: one clean idea, one that gets revised, one a paper
             # already does, one that is only an audit, one that is partly done and cannot be repaired, one with a fatal
             # flaw, and the first idea again in other words.
-            if "REMOVE A SHARED ASSUMPTION" in prompt:
-                return {"ideas": [idea("Stub idea: a fresh mechanism", "Stub: does what the closest work cannot.", rests_on=["K1", angle, "Z9"])]}
+            if "MAKE THE GAP DISAPPEAR" in prompt:
+                return {"ideas": [idea("Stub idea: a fresh mechanism", "Stub: does what the closest work cannot.", rests_on=["B1", angle, "Z9"])]}
+            if "DROP A BELIEF" in prompt:
+                return {"ideas": [idea("Stub idea that only audits", "Stub: measures how often methods fail.", why_it_could_work="Stub: [T1] shows the disagreement.")]}
             if "CARRY A MECHANISM OVER" in prompt:
                 return {"ideas": [
                     idea("Stub idea ported from outside", "Stub: borrows a classic step.", correspondence="Stub: their state becomes our scene.",
                          why_it_could_work=f"Stub: the structure matches [{outside}].", rests_on=f"[{outside}]"),
                     idea("Stub idea that is already done", "Stub: repeats existing work.", gap_n=gaps[-1], queries=["sparse autoencoders features"])]}
             if "COLLAPSE A TRADE-OFF" in prompt:
-                return {"ideas": [idea("Stub idea that only audits", "Stub: measures how often methods fail.", why_it_could_work="Stub: [T1] shows the disagreement."),
-                                  idea("Stub idea that is partly done", "Stub: extends a published half.", gap_n=99, queries=[])]}
+                return {"ideas": [idea("Stub idea that is partly done", "Stub: extends a published half.", gap_n=99, queries=[])]}
             return {"ideas": [idea("Stub idea with a fatal flaw", "Stub: cannot work.", claim="Stub: the bound holds for all inputs."),
                               idea("A mechanism fresh: stub idea", "Stub: the first idea again in other words.")]}
         if schema == "LLMIdeaCheck":
@@ -190,10 +199,12 @@ class FakeLLM(LLMClient):
                 elif "fatal flaw" in title:
                     reviews.append({"n": n, "objection": "Stub: the mechanism cannot work.", "severity": "Fatal", "novelty": 9})
                 elif "ported" in title:
-                    reviews.append({"n": n, "objection": "Stub: the borrowed step is unstable here.", "severity": "serious", "fix": "Stub: constrain it.",
-                                    "novelty": 5, "soundness": 2, "significance": 4})
+                    reviews.append({"n": n, "objection": "Stub: the borrowed step is unstable here.", "objection_kind": "Soundness", "severity": "serious",
+                                    "fix": "Stub: constrain it.", "novelty": 5, "soundness": 2, "significance": 4, "simplicity": 4})
                 elif "partly done" in title:
-                    reviews.append({"n": n, "objection": "Stub: a simpler method does as well.", "severity": "minor", "trivial_baseline": "Stub: nearest neighbour."})
+                    # A serious objection about novelty, on a patch: it is not revised, it keeps the objection.
+                    reviews.append({"n": n, "objection": "Stub: this is the baseline with a gate added.", "objection_kind": "novelty", "severity": "serious",
+                                    "patch": True, "trivial_baseline": "Stub: nearest neighbour."})
                 else:
                     reviews.append({"n": n, "objection": "Stub: needs one more ablation.", "severity": "minor", "novelty": 4, "soundness": 4, "significance": 3})
             # Best first: the ported idea, then the rest in reverse order of proposal. One candidate is left out of the ranking.

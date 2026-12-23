@@ -160,6 +160,11 @@ function PaperNote({
               onSave={onSave}
               placeholder="What it claims, how it gets there, what you doubt, and how it bears on the gap."
             />
+            {paper.also_in.length > 0 && (
+              <p className="mt-1.5 text-xs leading-relaxed text-ink-3">
+                These notes belong to the paper, so they are the same in {paper.also_in.map((s) => `“${s.title}”`).join(', ')}.
+              </p>
+            )}
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <button
                 type="button"

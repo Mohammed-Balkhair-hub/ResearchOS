@@ -7,6 +7,7 @@ import {
   CircleHelp,
   ClipboardCopy,
   Download,
+  Globe2,
   Layers,
   Lightbulb,
   PackageOpen,
@@ -41,7 +42,7 @@ import { useApp } from '../../lib/store';
 import { EmptyState, ErrorState, InlineError, LoadingState, Popover, Spinner } from '../../lib/ui';
 import { AskIdeas, JobCard, PriorWorkList, STAGE, StageBadge } from './shared';
 
-export type StartStudy = (body: { subproblem_id?: string; focus?: string; title?: string }) => Promise<void>;
+export type StartStudy = (body: { subproblem_id?: string; focus?: string; title?: string; level?: 'field' }) => Promise<void>;
 
 /**
  * The frontier: the field split into sub-problems, each measured for maturity, with what is
@@ -171,7 +172,21 @@ export default function FrontierSection({
         </>
       )}
 
-      <OwnTopic onStartStudy={onStartStudy} busy={starting === 'own'} />
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+        <OwnTopic onStartStudy={onStartStudy} busy={starting === 'own'} />
+        {!noPapers && (
+          <button
+            type="button"
+            className="tap-row flex items-center gap-2 text-[13px] font-medium text-ink-2 hover:text-ink"
+            disabled={starting !== null}
+            title="A reading plan for the whole field: the papers that changed it, its main lines of work, and where it is open and moving."
+            onClick={() => void onStartStudy({ level: 'field' })}
+          >
+            {starting === 'field' ? <Spinner size={15} /> : <Globe2 size={15} aria-hidden="true" />}
+            Study the whole field
+          </button>
+        )}
+      </div>
     </div>
   );
 }

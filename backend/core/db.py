@@ -93,6 +93,8 @@ CREATE TABLE IF NOT EXISTS study_papers (
     note TEXT DEFAULT '', added_by TEXT DEFAULT 'plan', added_at TEXT,
     PRIMARY KEY (study_id, paper_id)
 );
+-- What the reader has done with a paper: one record per paper, shared by every study and workspace that holds it.
+CREATE TABLE IF NOT EXISTS reading (paper_id TEXT PRIMARY KEY, status TEXT DEFAULT 'todo', note TEXT DEFAULT '', updated_at TEXT);
 CREATE TABLE IF NOT EXISTS subproblems (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, position INTEGER DEFAULT 0, created_at TEXT);
 CREATE TABLE IF NOT EXISTS critiques (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS ideas (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, created_at TEXT);
@@ -150,6 +152,31 @@ class Database:
         if "study_id" not in columns:
             self._conn.execute("ALTER TABLE chat_messages ADD COLUMN study_id TEXT")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_thread ON chat_messages(workspace_id, study_id)")
+        if int(self._conn.execute("PRAGMA user_version").fetchone()[0]) < 1:
+            self._reading_from_studies()
+            self._conn.execute("PRAGMA user_version = 1")
+
+    def _reading_from_studies(self) -> None:
+        """Reading status and notes used to be kept per study, so a paper on two plans could be read in
+        one and untouched in the other. They are now one record per paper. Fold what the studies hold
+        into it: the furthest status counts, and notes written in different studies are joined, each
+        under the name of the study it came from. The old columns are left as they were."""
+        rows = self._conn.execute(
+            """SELECT sp.paper_id, sp.status, sp.note, s.title FROM study_papers sp JOIN studies s ON s.id = sp.study_id
+               WHERE sp.status != 'todo' OR COALESCE(sp.note, '') != '' ORDER BY sp.added_at""").fetchall()
+        rank = {"todo": 0, "reading": 1, "done": 2}
+        folded: dict[str, dict] = {}
+        for r in rows:
+            item = folded.setdefault(r["paper_id"], {"status": "todo", "notes": []})
+            if rank.get(r["status"], 0) > rank[item["status"]]:
+                item["status"] = r["status"]
+            note = (r["note"] or "").strip()
+            if note and all(note != n for _, n in item["notes"]):
+                item["notes"].append((r["title"] or "a study", note))
+        for pid, item in folded.items():
+            notes = item["notes"]
+            text = notes[0][1] if len(notes) == 1 else "\n\n---\n\n".join(f"*From the study “{title}”*\n\n{note}" for title, note in notes)
+            self._conn.execute("INSERT OR IGNORE INTO reading (paper_id, status, note, updated_at) VALUES (?,?,?,?)", (pid, item["status"], text, now_iso()))
 
     # ── primitives ────────────────────────────────────────────────────────
 
@@ -342,6 +369,13 @@ class Database:
         self.execute("DELETE FROM edges WHERE src=? OR dst=? OR src=dst", (drop, drop))
         self.execute("UPDATE OR IGNORE study_papers SET paper_id=? WHERE paper_id=?", (keep, drop))
         self.execute("DELETE FROM study_papers WHERE paper_id=?", (drop,))
+        # The reader's record follows the work: the further status, and both notes if both were written on.
+        mine, theirs = self.reading(keep), self.reading(drop)
+        if theirs["status"] != "todo" or theirs["note"]:
+            rank = {"todo": 0, "reading": 1, "done": 2}
+            notes = [n for n in dict.fromkeys((mine["note"].strip(), theirs["note"].strip())) if n]
+            self.set_reading(keep, status=max((mine["status"], theirs["status"]), key=lambda v: rank.get(v, 0)), note="\n\n---\n\n".join(notes))
+        self.execute("DELETE FROM reading WHERE paper_id=?", (drop,))
         self.execute("UPDATE OR IGNORE matrix_rows SET paper_id=? WHERE paper_id=?", (keep, drop))
         self.execute("DELETE FROM matrix_rows WHERE paper_id=?", (drop,))
         if not self.one("SELECT 1 FROM chunks WHERE paper_id=? LIMIT 1", (keep,)):
@@ -681,7 +715,8 @@ class Database:
     def list_studies(self, wid: str) -> list[dict]:
         rows = self.query(
             """SELECT s.*, (SELECT COUNT(*) FROM study_papers sp WHERE sp.study_id=s.id) AS paper_count,
-                      (SELECT COUNT(*) FROM study_papers sp WHERE sp.study_id=s.id AND sp.status='done') AS done_count
+                      (SELECT COUNT(*) FROM study_papers sp JOIN reading r ON r.paper_id = sp.paper_id
+                        WHERE sp.study_id=s.id AND r.status='done') AS done_count
                FROM studies s WHERE s.workspace_id=? ORDER BY s.updated_at DESC""",
             (wid,),
         )
@@ -708,23 +743,25 @@ class Database:
 
     def study_papers(self, sid: str) -> list[dict]:
         rows = self.query(
-            """SELECT p.*, sp.position, sp.stage, sp.depth, sp.why, sp.look_for, sp.status AS read_status,
-                      sp.note AS study_note, sp.added_by
-               FROM study_papers sp JOIN papers p ON p.id = sp.paper_id
+            """SELECT p.*, sp.position, sp.stage, sp.depth, sp.why, sp.look_for, COALESCE(r.status, 'todo') AS read_status,
+                      COALESCE(r.note, '') AS study_note, sp.added_by
+               FROM study_papers sp JOIN papers p ON p.id = sp.paper_id LEFT JOIN reading r ON r.paper_id = sp.paper_id
                WHERE sp.study_id=? ORDER BY sp.position, sp.added_at""",
             (sid,),
         )
         return [self._paper_dict(r) for r in rows]
 
     def set_study_plan(self, sid: str, items: list[dict]) -> None:
-        """Install a (re)generated plan without losing the reader's work: notes and reading status
-        survive, papers the reader added by hand stay, and a dropped paper is only removed if the
-        reader has not touched it."""
+        """Install a (re)generated plan without losing the reader's work: papers the reader added by
+        hand stay, and a dropped paper is only removed if the reader has not touched it. Reading
+        status and notes belong to the paper, not to the plan, so a paper that comes onto a plan
+        already read in another study arrives marked as read, with its notes."""
         with self.tx():
             existing = {r["paper_id"]: dict(r) for r in self.query("SELECT * FROM study_papers WHERE study_id=?", (sid,))}
             planned = {item["paper_id"] for item in items}
             for pid, row in existing.items():
-                untouched = row["status"] == "todo" and not (row["note"] or "").strip()
+                record = self.reading(pid)
+                untouched = record["status"] == "todo" and not record["note"].strip()
                 if pid not in planned and row["added_by"] == "plan" and untouched:
                     self.execute("DELETE FROM study_papers WHERE study_id=? AND paper_id=?", (sid, pid))
             for position, item in enumerate(items):
@@ -750,12 +787,37 @@ class Database:
         return cur.rowcount > 0
 
     def set_study_paper(self, sid: str, pid: str, **fields: Any) -> None:
-        allowed = {k: v for k, v in fields.items() if k in ("status", "note", "stage", "depth", "why", "look_for", "position")}
-        if not allowed:
-            return
-        sets = ", ".join(f"{k}=?" for k in allowed)
-        self.execute(f"UPDATE study_papers SET {sets} WHERE study_id=? AND paper_id=?", (*allowed.values(), sid, pid))
-        self.execute("UPDATE studies SET updated_at=? WHERE id=?", (now_iso(), sid))
+        """A paper's place on one plan (stage, depth, why) is the study's; whether it has been read and
+        what was noted on it is the reader's record of the paper, and changes for every study that holds it."""
+        allowed = {k: v for k, v in fields.items() if k in ("stage", "depth", "why", "look_for", "position")}
+        if allowed:
+            sets = ", ".join(f"{k}=?" for k in allowed)
+            self.execute(f"UPDATE study_papers SET {sets} WHERE study_id=? AND paper_id=?", (*allowed.values(), sid, pid))
+        if "status" in fields or "note" in fields:
+            self.set_reading(pid, status=fields.get("status"), note=fields.get("note"))
+        if allowed or "status" in fields or "note" in fields:
+            self.execute("UPDATE studies SET updated_at=? WHERE id=?", (now_iso(), sid))
+
+    # ── the reader's record of a paper ────────────────────────────────────
+
+    def reading(self, pid: str) -> dict:
+        row = self.one("SELECT status, note, updated_at FROM reading WHERE paper_id=?", (pid,))
+        return {"status": row["status"] or "todo", "note": row["note"] or "", "updated_at": row["updated_at"]} if row else {"status": "todo", "note": "", "updated_at": None}
+
+    def set_reading(self, pid: str, status: str | None = None, note: str | None = None) -> None:
+        current = self.reading(pid)
+        self.execute(
+            "INSERT OR REPLACE INTO reading (paper_id, status, note, updated_at) VALUES (?,?,?,?)",
+            (pid, status if status is not None else current["status"], note if note is not None else current["note"], now_iso()),
+        )
+
+    def studies_holding(self, pid: str) -> list[dict]:
+        """Every study, in any workspace, whose reading plan has this paper."""
+        rows = self.query(
+            """SELECT s.id AS study_id, s.title, s.workspace_id, w.name AS workspace_name
+               FROM study_papers sp JOIN studies s ON s.id = sp.study_id JOIN workspaces w ON w.id = s.workspace_id
+               WHERE sp.paper_id=? ORDER BY s.updated_at DESC""", (pid,))
+        return [dict(r) for r in rows]
 
     def remove_study_paper(self, sid: str, pid: str) -> None:
         self.execute("DELETE FROM study_papers WHERE study_id=? AND paper_id=?", (sid, pid))

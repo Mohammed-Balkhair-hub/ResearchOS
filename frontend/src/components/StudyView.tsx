@@ -276,7 +276,7 @@ export default function StudyView({
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {ideaCount > 0 && onShowIdeas ? (
+            {study.level === 'field' ? null : ideaCount > 0 && onShowIdeas ? (
               <button type="button" className="btn btn-outline" title="See the ideas proposed for this gap." onClick={onShowIdeas}>
                 <Lightbulb size={16} aria-hidden="true" />
                 <span className="hidden sm:inline">{`Ideas · ${ideaCount}`}</span>
@@ -305,12 +305,15 @@ export default function StudyView({
         </div>
         {study.gap && study.gap !== study.title && (
           <div className={WIDE}>
-            <GapStatement text={study.gap} />
+            <GapStatement text={study.gap} label={study.level === 'field' ? 'Field' : study.level === 'subproblem' ? 'Sub-problem' : 'Gap'} />
           </div>
         )}
-        <div className={WIDE}>
-          <GapStatusLine study={study} onOpen={() => go('updates')} onCheck={checkNow} />
-        </div>
+        {/* A gap can be watched for work that closes it; a whole field cannot be "closed". */}
+        {study.level !== 'field' && (
+          <div className={WIDE}>
+            <GapStatusLine study={study} onOpen={() => go('updates')} onCheck={checkNow} />
+          </div>
+        )}
         <div className={WIDE}>
           <div className="-mx-1.5 flex sm:-mx-4 sm:gap-1" role="tablist" aria-label="Study views">
             {SUBTABS.map((t) => {
@@ -411,7 +414,7 @@ export default function StudyView({
  * The gap on one line; click to read all of it. A study built from a whole sub-problem has a long
  * statement, and shown in full it pushed the reading plan, notes and chat below the fold.
  */
-function GapStatement({ text }: { text: string }) {
+function GapStatement({ text, label }: { text: string; label: string }) {
   const [open, setOpen] = useState(false);
   return (
     <button
@@ -421,7 +424,7 @@ function GapStatement({ text }: { text: string }) {
       aria-expanded={open}
       title={open ? 'Collapse the gap statement' : 'Show the full gap statement'}
     >
-      <span className="font-semibold text-ink">Gap:</span> {text}
+      <span className="font-semibold text-ink">{label}:</span> {text}
     </button>
   );
 }
