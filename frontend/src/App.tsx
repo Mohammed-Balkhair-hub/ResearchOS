@@ -11,6 +11,7 @@ import {
   Moon,
   Network,
   PanelLeftClose,
+  Combine,
   PanelLeftOpen,
   Pencil,
   Plus,
@@ -25,6 +26,7 @@ import {
 } from 'lucide-react';
 import { api, type CostBucket, type CostSummary, type DeltaAlert, type LogEvent } from './api/client';
 import ConnectScreen from './components/ConnectScreen';
+import MergeWorkspaces from './components/MergeWorkspaces';
 import NewWorkspace from './components/NewWorkspace';
 import PaperInspector from './components/PaperInspector';
 import SettingsModal from './components/SettingsModal';
@@ -88,6 +90,7 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [composing, setComposing] = useState(false);
   const [costOpen, setCostOpen] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
   const [inspectorWidth, setInspectorWidth] = useState(() => clamp(readNumber(LS_INSPECTOR, 420), 340, 680));
   // Tabs mount on first visit and then stay mounted, so a chat answer keeps streaming and
   // the graph keeps its viewport while you look at another tab.
@@ -131,6 +134,10 @@ export default function App() {
       onNavigate={() => setDrawerOpen(false)}
       onNew={() => {
         setComposing(true);
+        setDrawerOpen(false);
+      }}
+      onMerge={() => {
+        setMergeOpen(true);
         setDrawerOpen(false);
       }}
       onPickWorkspace={() => {
@@ -222,6 +229,7 @@ export default function App() {
 
       <SettingsModal />
       <CostModal open={costOpen} onClose={() => setCostOpen(false)} />
+      <MergeWorkspaces open={mergeOpen} onClose={() => setMergeOpen(false)} />
       <Toasts />
     </div>
   );
@@ -234,6 +242,7 @@ function Sidebar({
   onToggleRail,
   onNavigate,
   onNew,
+  onMerge,
   onPickWorkspace,
   onOpenCosts,
 }: {
@@ -241,6 +250,7 @@ function Sidebar({
   onToggleRail?: () => void;
   onNavigate: () => void;
   onNew: () => void;
+  onMerge: () => void;
   onPickWorkspace: () => void;
   onOpenCosts: () => void;
 }) {
@@ -356,6 +366,18 @@ function Sidebar({
           <Plus size={18} aria-hidden="true" />
           {!rail && 'New workspace'}
         </button>
+        {workspaces.length > 1 && (
+          <button
+            type="button"
+            className={`nav-item mt-0.5 shrink-0 ${rail ? 'justify-center !px-0' : ''}`}
+            onClick={onMerge}
+            title={rail ? 'Merge workspaces' : 'Make one new workspace from several. The ones you merge are kept.'}
+            aria-label={rail ? 'Merge workspaces' : undefined}
+          >
+            <Combine size={18} aria-hidden="true" />
+            {!rail && 'Merge workspaces'}
+          </button>
+        )}
       </div>
 
       <div className={`mt-3 shrink-0 space-y-0.5 border-t border-white/10 py-2 ${rail ? 'px-2.5' : 'px-3'}`}>

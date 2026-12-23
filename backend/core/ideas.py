@@ -677,7 +677,8 @@ async def run(ctx: RunContext, options: dict) -> dict:
     ctx.log(f"{len(proposed)} candidate ideas proposed: " + " · ".join(f"{idea.title} ({route})" for route, idea in proposed))
 
     ctx.progress(f"Searching for work that already does each of the {len(proposed)} ideas", 0.42)
-    anchors = frontier.field_anchors(ctx)
+    sub = request["sub"]
+    anchors = frontier.nearest_anchors(frontier.field_anchors(ctx), [f"{sub['core_query']} {sub['name']}"] if sub and sub.get("core_query") else [])
 
     def target_of(idea: LLMIdea) -> dict:
         return targets[idea.gap_n - 1] if 1 <= idea.gap_n <= len(targets) else targets[0]

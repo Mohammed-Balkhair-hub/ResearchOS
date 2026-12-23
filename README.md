@@ -32,6 +32,7 @@ A local-first research operating system: it maps the literature of a research di
 | **Hand-off** | One button collects the gap, the sub-field's state, the reading list, per-paper facts and your notes into a Markdown brief for any other assistant. |
 | **Ideas on demand** | Ask for ideas on a gap, a sub-problem or a study. Four routes draw on disagreements between papers, other communities of the map and other disciplines; each idea is searched for in the literature, read by a tough reviewer and revised once before it is shown. |
 | **Stress-test an idea** | A hostile reviewer hunts for prior work, then lists fatal flaws, weaknesses with fixes, hard questions and the cheapest experiment that could kill the idea. It is told what the scan found next to the idea. |
+| **Merge workspaces** | Make one new workspace from several: each paper once, the citation graphs joined and completed with the links between them, clustered again as a whole. The originals stay. |
 | **One-click updates** | *Check for New Papers* merges what was published since the last run. Nothing already processed is searched, read or paid for again. |
 
 Everything is stored on your machine. The only network calls go to the scholarly indexes (OpenAlex, arXiv, Semantic Scholar), to open-access PDF hosts, and to the AI provider you choose. There is no account and no telemetry.
@@ -162,6 +163,18 @@ This costs more than a single call: four calls to the Ideas model to propose, on
 
 **Stress-test** on an idea runs the full adversarial review on it, with its own deeper search. That reviewer, for a proposed idea or one you type yourself, is told what the scan established next to it (the gaps it is closest to, what is solved there, what the check ruled out) and reads the papers behind those verdicts as prior work, so an idea that repeats a ruled-out gap is not left to the luck of one search.
 
+### Merging workspaces
+
+Two maps of neighbouring fields usually share papers and cite across each other. *Merge workspaces* in the sidebar makes one new workspace from any number of them and leaves the ones you merge as they are ([`merge.py`](backend/core/merge.py)). The dialog first shows what you would get: how many papers, and how many of them are in more than one source.
+
+- **Each paper once.** The library keeps one record per paper however many workspaces hold it, and knows a paper by DOI, arXiv id, OpenAlex id or its full title, so a paper that several sources hold is simply counted once.
+- **What you did comes along.** A paper is starred if it was starred anywhere, hidden only if it was hidden everywhere, and its notes are joined. Matrix rows come too: a row you edited by hand wins, then one read from the full text, then the newest, with every source's custom columns.
+- **The graphs are joined, then completed.** Every citation link of the sources is kept with its audited stance and citing sentence; where two sources audited the same link, the more confident verdict stays. Links *between* the sources' papers, which no single map could hold, are then derived from the reference lists, and ranking and clusters are computed afresh for the whole.
+- **It is searched like one field made of several.** The merged workspace remembers what each source had already searched and judged, so a later *Check for New Papers* pays for nothing twice, and it carries the field word of each source, so a frontier scan searches inside all of its fields.
+- **Not carried over:** frontier scans, studies, ideas and chats. They were made for one map and stay with it. Scan the merged workspace again.
+
+A merged map of more than 400 papers still works, but it can be slow to draw, and a later update adds new matches without growing it further through citations.
+
 ### The incremental update
 
 *Check for New Papers* runs the same stages restricted to what is new:
@@ -233,7 +246,7 @@ Both bundle the Python backend and the built frontend with PyInstaller; [`packag
 .venv/bin/python -m pytest backend/tests -q
 ```
 
-The suite is offline: no network, no API keys. It covers identifier cleaning and deduplication, query interpretation, PageRank, citation-sentence extraction, chunking and full-text search, settings masking, structured-output retry with caching and billing, the budget guard, a full build → update → update cycle that proves repeat runs make no paid calls, the frontier scan, the levels, plain summaries, field brief and export of its gaps, ideas on demand (sparks, the four routes, the search, the review and the revision) and the context the stress test is given, a study from reading plan to context brief, the gap watch and the decisions on its findings, device pairing, and the HTTP access guard. `test_providers.py` points the real Gemini, OpenAI and Anthropic SDKs at a local mock of each vendor's API.
+The suite is offline: no network, no API keys. It covers identifier cleaning and deduplication, query interpretation, PageRank, citation-sentence extraction, chunking and full-text search, settings masking, structured-output retry with caching and billing, the budget guard, a full build → update → update cycle that proves repeat runs make no paid calls, the frontier scan, the levels, plain summaries, field brief and export of its gaps, ideas on demand (sparks, the four routes, the search, the review and the revision) and the context the stress test is given, a study from reading plan to context brief, the gap watch and the decisions on its findings, merging workspaces, device pairing, and the HTTP access guard. `test_providers.py` points the real Gemini, OpenAI and Anthropic SDKs at a local mock of each vendor's API.
 
 ## Repository layout
 
@@ -253,11 +266,12 @@ backend/
     frontier.py           sub-problems, maturity, open aspects grounded in full text and checked by search
     frontier_view.py      what a reader sees of a scan: each gap's level, title and plain words, the field brief, the export
     ideas.py              ideas on demand for a gap: sparks, four routes, the search, the review and one revision
+    merge.py              several workspaces into one new one: papers once, links joined and completed
     study.py              reading plans, note drafts, context brief and notebook export
     watch.py              per-study check for new work on its gap, the findings list, the gap's status
     synthesis_agents.py   grounded chat and tutor, adversarial critique, live prior-work search
     pairing.py            one-time codes and per-device tokens for iPad access
-    pipeline.py           build / update / extract / audit / gaps / recheck / explain / ideas / critique / study jobs, Delta Impact report
+    pipeline.py           build / update / extract / audit / gaps / recheck / explain / ideas / merge / critique / study jobs, Delta Impact report
   tests/
 frontend/
   src/api/client.ts       typed REST + WebSocket + SSE client (the frontend/backend contract)

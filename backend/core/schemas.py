@@ -18,7 +18,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 Stance = Literal["supporting", "contrasting", "extending", "mentioning"]
-JobKind = Literal["build", "update", "extract", "audit", "gaps", "recheck", "critique", "study_plan", "study_notes", "study_watch", "explain", "ideas"]
+JobKind = Literal["build", "update", "extract", "audit", "gaps", "recheck", "critique", "study_plan", "study_notes", "study_watch", "explain", "ideas", "merge"]
 
 
 # ───────────────────────────── Paper record ─────────────────────────────
@@ -139,6 +139,9 @@ class WorkspaceConfig(BaseModel):
     max_nodes: int = 120
     year_from: int | None = None
     custom_columns: list[CustomColumn] = Field(default_factory=list)
+    # Set on a merged workspace: the field word of each workspace it was made from, so that the
+    # frontier scan searches inside all of its fields instead of deriving a single word for them.
+    anchors: list[str] = Field(default_factory=list)
 
     @field_validator("max_seeds")
     @classmethod

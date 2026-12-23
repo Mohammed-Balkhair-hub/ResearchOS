@@ -151,6 +151,7 @@ const JOB_LABEL: Record<JobKind, string> = {
   recheck: 'Gaps re-checked',
   explain: 'Plain summaries and the field brief are written',
   ideas: 'Ideas ready',
+  merge: 'Merged map ready',
   critique: 'Stress test finished',
   study_plan: 'Reading plan ready',
   study_notes: 'Notes drafted',

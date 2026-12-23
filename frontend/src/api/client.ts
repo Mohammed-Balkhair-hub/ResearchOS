@@ -20,7 +20,7 @@ export type PaperRole = 'seed' | 'neighbor' | 'manual';
 export type PdfStatus = 'none' | 'parsed' | 'failed' | 'unavailable';
 /** 'gaps' is the frontier scan (sub-problems and their open aspects); 'recheck' runs only its checks again;
  *  'explain' only writes the gaps' titles, plain summaries and the field brief; 'ideas' proposes ideas for a gap and searches for each. */
-export type JobKind = 'build' | 'update' | 'extract' | 'audit' | 'gaps' | 'recheck' | 'explain' | 'ideas' | 'critique' | 'study_plan' | 'study_notes' | 'study_watch';
+export type JobKind = 'build' | 'update' | 'extract' | 'audit' | 'gaps' | 'recheck' | 'explain' | 'ideas' | 'merge' | 'critique' | 'study_plan' | 'study_notes' | 'study_watch';
 export type JobStatus = 'running' | 'done' | 'error' | 'cancelled';
 
 export interface TierModels {
@@ -148,6 +148,18 @@ export interface WorkspaceSummary {
   new_count: number;
   total_cost_usd: number;
   active_job: JobInfo | null;
+}
+
+/** What merging some workspaces would give, before it is done. */
+export interface MergePreview {
+  sources: { id: string; name: string; papers: number }[];
+  /** Papers in the merged workspace, and how many of the sources' papers were in more than one of them. */
+  papers: number;
+  duplicates: number;
+  suggested_name: string;
+  suggested_query: string;
+  /** What stays behind in the sources. */
+  not_carried: { scans: number; studies: number; ideas: number };
 }
 
 export interface Workspace extends WorkspaceSummary {
@@ -998,6 +1010,9 @@ export const api = {
   createWorkspace: (body: { query: string; name?: string; description?: string; config?: Partial<WorkspaceConfig> }) =>
     post<Workspace>('/workspaces', body),
   getWorkspace: (id: string) => get<Workspace>(`/workspaces/${id}`),
+  mergePreview: (ids: string[]) => get<MergePreview>(`/workspaces/merge/preview?ids=${ids.map(encodeURIComponent).join(',')}`),
+  /** Makes a new workspace from the sources (which stay) and starts the job that links and clusters it. */
+  mergeWorkspaces: (body: { source_ids: string[]; name: string; query: string }) => post<Workspace>('/workspaces/merge', body),
   updateWorkspace: (id: string, body: { name?: string; description?: string; config?: Partial<WorkspaceConfig> }) =>
     patch<Workspace>(`/workspaces/${id}`, body),
   deleteWorkspace: (id: string) => del<void>(`/workspaces/${id}`),

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from . import discovery, frontier, frontier_view, graph_auditor, ideas, pdf_extractor, study, synthesis_agents, watch
+from . import discovery, frontier, frontier_view, graph_auditor, ideas, merge, pdf_extractor, study, synthesis_agents, watch
 from .db import now_iso
 from .llm_client import LLMError
 from .runtime import RunContext
@@ -350,6 +350,17 @@ async def run_explain(ctx: RunContext, options: dict) -> None:
     )
 
 
+async def run_merge(ctx: RunContext, options: dict) -> None:
+    """Finish a merged workspace: link its papers across the maps it came from, then rank and cluster the whole."""
+    stats = await merge.finish(ctx)
+    ctx.log(
+        f"Merged map ready: {stats['papers']} papers, {stats['links']} citation links"
+        + (f" ({stats['new_links']} of them between the merged maps)" if stats["new_links"] else "")
+        + f", {stats['clusters']} clusters. Scan the frontier to see what is open across the whole.",
+        "success",
+    )
+
+
 async def run_study_plan(ctx: RunContext, options: dict) -> None:
     study_id = options.get("study_id") or ""
     if not ctx.db.get_study(ctx.wid, study_id):
@@ -447,6 +458,7 @@ HANDLERS = {
     "recheck": run_recheck,
     "explain": run_explain,
     "ideas": run_ideas,
+    "merge": run_merge,
     "critique": run_critique,
     "study_plan": run_study_plan,
     "study_notes": run_study_notes,

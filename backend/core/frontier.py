@@ -104,19 +104,30 @@ def frontier_score(profile: dict, open_points: float, total: int) -> float:
 
 
 def field_anchors(ctx: RunContext) -> list[str]:
+    """`anchors_of` for the run's workspace, worked out once per run."""
+    if "field_anchors" not in ctx.notes:
+        ctx.notes["field_anchors"] = anchors_of(ctx.db, ctx.wid)
+    return ctx.notes["field_anchors"]
+
+
+def anchors_of(db: Database, wid: str) -> list[str]:
     """The word that ties a paper to this workspace's field ("depth" for monocular depth estimation):
     the term of the field's name that most of the map's papers use. A sub-problem named "metric
     scale" or "domain adaptation" exists in many fields; without this word its search and its size
     are measured across all of science. One word on purpose: with two, a paper matching only the
-    looser one ("monocular" person tracking) would pass as part of the field."""
-    if "field_anchors" in ctx.notes:
-        return ctx.notes["field_anchors"]
-    ws = ctx.db.get_workspace(ctx.wid) or {}
+    looser one ("monocular" person tracking) would pass as part of the field.
+
+    A merged workspace is the exception: it covers several fields and carries the word of each
+    (see merge.py), because a single word would set the other fields' papers aside as off-field."""
+    ws = db.get_workspace(wid) or {}
+    carried = [a for a in (ws.get("config") or {}).get("anchors") or [] if isinstance(a, str) and a.strip()]
+    if carried:
+        return carried[:4]
     planned = ws.get("queries") or []
     source = (planned[0] if planned else "") or ws.get("query", "")
     usable = lambda t: len(t) > 1 and t not in query_builder.STOPWORDS and t not in _GENERIC  # noqa: E731
     terms = [t for t in dict.fromkeys(query_builder.tokenize(source)) if usable(t)]
-    docs = [set(query_builder.tokenize(f"{p['title']} {p['abstract'] or ''}")) for p in ctx.db.workspace_papers(ctx.wid)]
+    docs = [set(query_builder.tokenize(f"{p['title']} {p['abstract'] or ''}")) for p in db.workspace_papers(wid)]
     anchors = terms[:1]
     if docs:
         share = lambda t: sum(1 for d in docs if t in d or t + "s" in d) / len(docs)  # noqa: E731
@@ -129,8 +140,16 @@ def field_anchors(ctx: RunContext) -> list[str]:
                     if usable(t) and t.isalpha() and len(t) > 3:
                         counts[t] = counts.get(t, 0) + 1
             anchors = [t for t, c in sorted(counts.items(), key=lambda kv: -kv[1])[:1] if c / len(docs) >= 0.5]
-    ctx.notes["field_anchors"] = anchors
     return anchors
+
+
+def nearest_anchors(anchors: list[str], texts: list[str]) -> list[str]:
+    """`anchors` with the one these texts use most first. With one anchor nothing changes; in a merged
+    workspace it decides which field's word a query is tied to when it names none."""
+    if len(anchors) < 2:
+        return anchors
+    docs = [set(query_builder.tokenize(t)) for t in texts]
+    return sorted(anchors, key=lambda a: -sum(1 for d in docs if a in d or a + "s" in d))
 
 
 def _has_anchor(tokens: list[str] | set[str], anchors: list[str]) -> bool:
@@ -186,14 +205,17 @@ async def decompose(ctx: RunContext) -> list[dict]:
     subs: list[dict] = []
     seen: set[str] = set()
     for item in result.subproblems[:MAX_SUBPROBLEMS]:
-        core = _anchored(item.core_query, anchors)
+        own = [chosen[n - 1] for n in item.paper_ns if 1 <= n <= len(chosen)]
+        # A query that names no field is tied to the field its own papers belong to.
+        mine = nearest_anchors(anchors, [f"{p['title']} {p['abstract'] or ''}" for p in own])
+        core = _anchored(item.core_query, mine)
         if not core or core in seen:
             continue
         seen.add(core)
         subs.append({
             "id": new_id("s"), "name": item.name.strip(), "definition": item.definition.strip(), "core_query": core,
-            "alt_queries": [_anchored(q, anchors, limit=6) for q in item.alt_queries if q.strip()][:2],
-            "map_paper_ids": [chosen[n - 1]["id"] for n in item.paper_ns if 1 <= n <= len(chosen)],
+            "alt_queries": [_anchored(q, mine, limit=6) for q in item.alt_queries if q.strip()][:2],
+            "map_paper_ids": [p["id"] for p in own],
         })
     if len(subs) < 2:
         raise LLMError("The model could not split this field into sub-problems. Try again or use a stronger reasoning model.")

@@ -23,7 +23,7 @@ sys.path.insert(0, str(BACKEND / "tests"))
 _tmp = tempfile.mkdtemp(prefix="researchos-test-")
 os.environ["RESEARCHOS_DATA_DIR"] = _tmp
 
-from core import config, frontier, frontier_view, graph_auditor, ideas, pairing, pdf_extractor, pipeline, query_builder, study, watch  # noqa: E402
+from core import config, frontier, frontier_view, graph_auditor, ideas, merge, pairing, pdf_extractor, pipeline, query_builder, study, watch  # noqa: E402
 from core.db import Database  # noqa: E402
 from core.llm_client import LLMClient, LLMError, _Reply, extract_json  # noqa: E402
 from core.runtime import RunContext  # noqa: E402
@@ -1289,6 +1289,106 @@ def test_a_reading_plan_is_as_long_as_the_niche_needs_and_never_over_the_ceiling
     assert 1 <= len(plain["papers"]) <= 20 and "without a model" in plain["plan_rationale"]
 
 
+def test_workspaces_merge_into_a_new_one_with_each_paper_once_and_the_sources_left_alone(db):
+    config.reset_cache()
+    config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
+    llm, sources = FakeLLM(db), FakeSources()
+    a = db.create_workspace("Autoencoders", "sparse autoencoders interpretability", "", {"max_seeds": 8, "max_nodes": 20, "year_from": 2019})
+    b = db.create_workspace("Circuits", "circuit discovery attribution", "", {"max_seeds": 6, "max_nodes": 20,
+                            "custom_columns": [{"key": "gpu", "label": "GPU hours", "question": "How many GPU hours?"}]})
+    for wid in (a, b):
+        ctx, _ = _ctx(db, llm, sources, wid, "build")
+        asyncio.run(pipeline.run_build(ctx, {"skip_audit": True, "skip_extract": True}))
+    in_a, in_b = ({p["id"]: p for p in db.workspace_papers(w, include_hidden=True)} for w in (a, b))
+    assert in_a and in_b and not set(in_a) & set(in_b)  # two communities that share nothing yet
+
+    # Three papers of A are also put into B, each with something the reader or an audit left on it.
+    starred, noted, hidden_once = list(in_a)[:3]
+    for pid in (starred, noted, hidden_once):
+        db.add_to_workspace(b, pid, "neighbor", "r", False)
+    db.set_wp(a, starred, starred=1)
+    db.set_wp(a, noted, note="From the autoencoder side.")
+    db.set_wp(b, noted, note="From the circuits side.", relevance=9.5, relevance_reason="central")
+    db.set_wp(a, hidden_once, hidden=1)
+    hidden_everywhere = list(in_a)[3]
+    db.add_to_workspace(b, hidden_everywhere, "seed", "r", False)
+    db.set_wp(a, hidden_everywhere, hidden=1)
+    db.set_wp(b, hidden_everywhere, hidden=1)
+    # The same citation audited in both maps: the more confident verdict is the one to keep.
+    db.add_edge(a, starred, noted, "r", False)
+    db.add_edge(b, starred, noted, "r", False)
+    db.set_edge(a, starred, noted, stance="contrasting", confidence=0.9, contexts=["Unlike [3], we do not assume this."], evidence="Unlike [3]")
+    db.set_edge(b, starred, noted, stance="supporting", confidence=0.4, contexts=["As in [3]."])
+    # Matrix rows: a hand-edited row wins over a full-text one, a full-text one over an abstract one, and no custom answer is lost.
+    db.save_matrix_row(a, starred, {"method": "From the abstract.", "custom": {"speed": "fast"}}, "abstract", "m")
+    db.save_matrix_row(b, starred, {"method": "From the full text.", "custom": {"gpu": "12"}}, "fulltext", "m")
+    db.save_matrix_row(b, noted, {"method": "Extracted."}, "fulltext", "m")
+    db.edit_matrix_row(a, noted, {"method": "My own wording."})
+    db.mark_seen(b, [("p-judged-and-rejected", 1.5)])
+    # A preprint added to one map and its published version added to the other are one paper to the library
+    # (it knows a paper by DOI, arXiv id, OpenAlex id or its full title), so the merge holds it once.
+    preprint = db.upsert_paper(PaperRecord(title="Feature Dictionaries Recovered From Residual Streams At Scale", year=2024, doi="10.1/preprint", authors=["Ada Lovelace"]))
+    published = db.upsert_paper(PaperRecord(title="Feature dictionaries recovered from residual streams at scale", year=2025, doi="10.9/published",
+                                            authors=["Ada Lovelace", "Bo Chen"], abstract="We recover feature dictionaries from residual streams.", citation_count=40))
+    assert preprint == published
+    db.add_to_workspace(a, preprint, "manual", "r", False)
+    db.add_to_workspace(b, published, "neighbor", "r", False)
+    # A paper of B cites one of A: a link neither map could hold by itself.
+    citing = next(pid for pid in in_b)
+    cited = db.get_paper(starred)
+    db.execute("UPDATE papers SET refs=? WHERE id=?", (json.dumps([*db.get_paper(citing)["refs"], cited["openalex_id"]]), citing))
+    before = {w: (sorted(p["id"] for p in db.workspace_papers(w, include_hidden=True)), len(db.edges(w)), db.matrix_rows(w)) for w in (a, b)}
+
+    # What a merge would give is shown before anything is made.
+    seen = merge.preview(db, [a, b, a])
+    assert [s["name"] for s in seen["sources"]] == ["Autoencoders", "Circuits"] and seen["suggested_name"] == "Autoencoders + Circuits"
+    assert seen["suggested_query"] == "sparse autoencoders interpretability; circuit discovery attribution"
+    total = len(before[a][0]) + len(before[b][0])
+    assert seen["duplicates"] == 5 and seen["papers"] == total - 5  # four shared papers, and the one added as preprint and as published
+    for bad in ([a], [a, "nope"], []):
+        with pytest.raises(ValueError):
+            merge.preview(db, bad)
+
+    wid = merge.merge(db, [a, b], "Both sides", "interpretability of language models: sparse autoencoders and circuits")
+    merged = {p["id"]: p for p in db.workspace_papers(wid, include_hidden=True)}
+    assert len(merged) == seen["papers"] and set(merged) == set(before[a][0]) | set(before[b][0])
+    assert merged[published]["role"] == "manual"  # added by hand in one source: that is not lost
+    assert merged[starred]["starred"] and merged[noted]["note"] == "From the autoencoder side.\n\nFrom the circuits side." and merged[noted]["relevance"] == 9.5
+    assert not merged[hidden_once]["hidden"] and merged[hidden_everywhere]["hidden"] and merged[hidden_everywhere]["role"] == "seed"
+    assert all(not p["is_new"] for p in merged.values())
+    link = next(e for e in db.edges(wid) if (e["src"], e["dst"]) == (starred, noted))
+    assert (link["stance"], link["confidence"], link["contexts"]) == ("contrasting", 0.9, ["Unlike [3], we do not assume this."])
+    assert len(db.edges(wid)) == before[a][1] + before[b][1] - 1  # the link both maps held is there once
+    rows = db.matrix_rows(wid)
+    assert rows[starred]["method"] == "From the full text." and rows[starred]["custom"] == {"speed": "fast", "gpu": "12"} and rows[starred]["source"] == "fulltext"
+    assert rows[noted]["method"] == "My own wording." and rows[noted]["edited"]
+    assert "p-judged-and-rejected" in db.seen_ids(wid)
+    ws = db.get_workspace(wid)
+    assert ws["name"] == "Both sides" and ws["config"]["max_seeds"] == 8 and ws["config"]["max_nodes"] == 40 and ws["config"]["year_from"] is None
+    assert [c["key"] for c in ws["config"]["custom_columns"]] == ["gpu"] and ws["last_run_at"] == min(db.get_workspace(w)["last_run_at"] for w in (a, b))
+    assert set(ws["queries"]) == set(db.get_workspace(a)["queries"]) | set(db.get_workspace(b)["queries"])
+    # Each source's field word is carried, so a scan of the merged map searches inside both fields.
+    words = frontier.anchors_of(db, wid)
+    assert words == [*frontier.anchors_of(db, a), *frontier.anchors_of(db, b)] and len(words) == 2
+    assert frontier.nearest_anchors(words, ["A study of " + words[1], words[1] + " again"])[0] == words[1] and frontier.nearest_anchors(words[:1], []) == words[:1]
+
+    # Nothing is carried that was made for one map, and the sources are exactly as they were.
+    assert not db.subproblems(wid) and not db.list_studies(wid) and not db.idea_batches(wid)
+    assert {w: (sorted(p["id"] for p in db.workspace_papers(w, include_hidden=True)), len(db.edges(w)), db.matrix_rows(w)) for w in (a, b)} == before
+
+    # The rest needs the whole map: links between the sources' papers, then ranking and clusters.
+    ctx, events = _ctx(db, llm, sources, wid, "merge")
+    asyncio.run(pipeline.run_merge(ctx, {}))
+    assert any((e["src"], e["dst"]) == (citing, starred) for e in db.edges(wid))
+    after = db.workspace_papers(wid)
+    assert len(db.clusters(wid)) >= 2 and sum(p["cluster"] is not None for p in after) > len(after) / 2 and any(p["pagerank"] > 0 for p in after)
+    assert {"type": "graph_updated"} in events and (config.graphs_dir() / f"{wid}.graphml").exists()
+    # And it is a workspace like any other: it can be scanned.
+    ctx, _ = _ctx(db, llm, sources, wid, "gaps")
+    asyncio.run(pipeline.run_gaps(ctx, {}))
+    assert db.subproblems(wid) and "sparse autoencoders and circuits" in llm.prompts["frontier_decompose"]
+
+
 def test_maturity_separates_an_exploding_young_topic_from_a_settled_one():
     today = date(2026, 12, 20)
     young = frontier.maturity_profile(1190, {2023: 4, 2024: 85, 2025: 323, 2026: 775}, surveys=0, today=today)
@@ -1596,6 +1696,18 @@ def test_study_routes_matrix_editing_and_exports_over_http():
         db.save_idea_batch(ws["id"], {"id": "i2", "origin": {"kind": "gap"}, "ideas": [{"id": "d3", "title": "Three"}], "dropped": [], "created_at": "2026-01-02T00:00:00Z"})
         assert c.delete(f"{base}/ideas/i2").status_code == 204 and c.get(f"{base}/ideas").json() == []
         assert c.post(f"{base}/jobs", json={"kind": "brainstorm"}).status_code == 422
+
+        # Merging: a preview, then a new workspace made from the sources, which stay.
+        other = c.post("/api/workspaces", json={"query": "equivariant networks for molecular dynamics"}).json()
+        db.add_to_workspace(other["id"], pid, "seed", "r", False)
+        assert c.get(f"/api/workspaces/merge/preview?ids={ws['id']}").status_code == 422
+        seen = c.get(f"/api/workspaces/merge/preview?ids={ws['id']},{other['id']}").json()
+        assert [s["id"] for s in seen["sources"]] == [ws["id"], other["id"]] and seen["papers"] >= 1 and seen["not_carried"]["studies"] == 1
+        assert c.post("/api/workspaces/merge", json={"source_ids": [ws["id"]], "name": "x", "query": "molecules"}).status_code == 422
+        both = c.post("/api/workspaces/merge", json={"source_ids": [ws["id"], other["id"]], "name": "Molecules, both ways", "query": "neural networks for molecules"}).json()
+        assert both["name"] == "Molecules, both ways" and both["id"] not in (ws["id"], other["id"]) and both["stats"]["studies"] == 0
+        assert pid in {n["id"] for n in c.get(f"/api/workspaces/{both['id']}/graph").json()["nodes"]}
+        assert {w["id"] for w in c.get("/api/workspaces").json()} >= {ws["id"], other["id"], both["id"]}
 
         assert c.post(f"{base}/jobs", json={"kind": "study_plan", "options": {"study_id": "missing"}}).status_code == 200  # fails inside the job, reported on the socket
         assert c.delete(f"{sbase}/papers/{pid}").json()["papers"] == []

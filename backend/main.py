@@ -32,7 +32,7 @@ BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from core import config, frontier_view, graph_auditor, pairing, pdf_extractor, pipeline, study, synthesis_agents, watch  # noqa: E402
+from core import config, frontier_view, graph_auditor, merge, pairing, pdf_extractor, pipeline, study, synthesis_agents, watch  # noqa: E402
 from core.db import Database, new_id, now_iso  # noqa: E402
 from core.discovery import Sources, SourceUnavailable  # noqa: E402
 from core.llm_client import LLMClient, LLMError  # noqa: E402
@@ -173,6 +173,13 @@ class WorkspaceCreate(BaseModel):
     name: str | None = None
     description: str = ""
     config: dict = Field(default_factory=dict)
+
+
+class WorkspaceMerge(BaseModel):
+    source_ids: list[str] = Field(min_length=2, max_length=12)
+    name: str = Field(min_length=1, max_length=120)
+    query: str = Field(min_length=3, max_length=2000)
+    description: str = ""
 
 
 class WorkspacePatch(BaseModel):
@@ -548,6 +555,27 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
         cfg = WorkspaceConfig.model_validate(body.config or {})
         name = (body.name or "").strip() or (query if len(query) <= 60 else query[:57].rsplit(" ", 1)[0] + "…")
         wid = db().create_workspace(name, query, body.description.strip(), cfg.model_dump())
+        return workspace_out(wid)
+
+    # Merging makes a new workspace and leaves its sources as they are. Declared before the
+    # "/{wid}" routes so that "merge" is not read as a workspace id.
+    @app.get("/api/workspaces/merge/preview")
+    async def merge_preview(ids: str) -> dict:
+        try:
+            return merge.preview(db(), [i for i in ids.split(",") if i])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post("/api/workspaces/merge")
+    async def merge_workspaces(body: WorkspaceMerge) -> dict:
+        busy = [ws["name"] for ws in (db().get_workspace(i) for i in body.source_ids) if ws and jobs().active.get(ws["id"])]
+        if busy:
+            raise HTTPException(409, f"A job is still running in “{busy[0]}”. Merge when it has finished, so that nothing half-done is copied.")
+        try:
+            wid = merge.merge(db(), body.source_ids, body.name, body.query, body.description)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        jobs().start(wid, "merge", {})  # links between the sources, ranking and clusters need the whole map
         return workspace_out(wid)
 
     @app.get("/api/workspaces/{wid}")

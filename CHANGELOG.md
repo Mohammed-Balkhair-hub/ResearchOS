@@ -28,6 +28,13 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ### Added
 
+- **Merge workspaces.** Make one new workspace from several; the ones you merge are kept. A
+  paper that several of them hold is there once, with its star, notes and matrix row. The
+  citation graphs are joined with their audited stances, the links between the merged maps are
+  found, and the whole is ranked and clustered again. The dialog shows the result before you
+  commit: how many papers, and how many were in more than one source. Frontier scans, studies
+  and ideas stay with their own workspace; the merged one is scanned again, inside every field
+  it was made from.
 - **No GPU right now.** When you ask for ideas you say what you can run. Without a GPU, only
   ideas whose first evidence is a derivation, a closed form or a check that runs on a laptop are
   proposed, and the reviewer holds them to that.
