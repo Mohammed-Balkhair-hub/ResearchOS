@@ -6,6 +6,17 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Sync a study with Zotero, both ways.** *Sync with Zotero* in a study's menu sends the study to
+  your Zotero library as a collection: each paper as an item (matched to one you already have, by
+  DOI or title, instead of copied), tags for its place on the plan and whether you have read it,
+  your notes, the study's synthesis and, if you choose, the PDFs with the guide's marks and yours
+  inside them. What you then highlight, underline, write or note in Zotero on those PDFs comes
+  back and shows in the reading room. A mark is changed where it was made, so the two never
+  overwrite each other. An item's details, your own tags and your collections in Zotero are never
+  rewritten, and a second sync only sends what changed. Needs a Zotero API key, added in Settings.
+
 ## [0.2.4] - 2026-12-23
 
 Read a paper in three passes with a tutor and a pen, study a whole field, and get ideas that start from why the gap exists.

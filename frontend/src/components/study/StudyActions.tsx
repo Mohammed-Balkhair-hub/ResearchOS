@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookText, Check, ClipboardCopy, Download, FileDown, MoreHorizontal, PackageOpen, Trash2 } from 'lucide-react';
+import { BookText, Check, ClipboardCopy, Download, FileDown, LibraryBig, MoreHorizontal, PackageOpen, Trash2 } from 'lucide-react';
 import { api, type ContextPack, type Study } from '../../api/client';
 import { copyText, errorMessage, fmtCompact, saveTextFile, slugify } from '../../lib/format';
 import { useApp } from '../../lib/store';
 import { InlineError, MenuItem, Popover, Spinner } from '../../lib/ui';
+import ZoteroSync from './ZoteroSync';
 
 type Detail = 'compact' | 'full';
 
@@ -123,6 +124,7 @@ export function ContextButton({ study }: { study: Study }) {
 export function StudyMenu({ study, onDelete }: { study: Study; onDelete: () => void }) {
   const { currentId } = useApp();
   const [open, setOpen] = useState(false);
+  const [zotero, setZotero] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   if (!currentId) return null;
   return (
@@ -141,6 +143,19 @@ export function StudyMenu({ study, onDelete }: { study: Study; onDelete: () => v
       </button>
       <Popover open={open} onClose={() => setOpen(false)} anchor={btn} align="end" width={280} label="Export and more">
         <div className="py-1.5" role="menu">
+          <MenuItem
+            icon={<LibraryBig size={16} aria-hidden="true" />}
+            onClick={() => {
+              setOpen(false);
+              setZotero(true);
+            }}
+          >
+            Sync with Zotero
+          </MenuItem>
+          <p className="px-3 pb-1.5 pt-0.5 text-[11px] leading-snug text-ink-3">
+            The plan, your notes and the marked PDFs go to your Zotero library; what you annotate there comes back.
+          </p>
+          <div className="my-1 border-t border-line" />
           <MenuItem icon={<BookText size={16} aria-hidden="true" />} href={api.studyExportUrl(currentId, study.id, 'notebook')} onClick={() => setOpen(false)}>
             Export notebook <span className="font-normal text-ink-3">· Markdown</span>
           </MenuItem>
@@ -162,6 +177,7 @@ export function StudyMenu({ study, onDelete }: { study: Study; onDelete: () => v
           </MenuItem>
         </div>
       </Popover>
+      <ZoteroSync study={study} open={zotero} onClose={() => setZotero(false)} />
     </>
   );
 }

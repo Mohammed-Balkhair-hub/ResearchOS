@@ -102,6 +102,10 @@ CREATE TABLE IF NOT EXISTS annotations (
 );
 CREATE INDEX IF NOT EXISTS idx_annotations_paper ON annotations(paper_id, page);
 CREATE TABLE IF NOT EXISTS reading_guides (paper_id TEXT PRIMARY KEY, data TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS zotero_links (
+    library TEXT NOT NULL, kind TEXT NOT NULL, local_id TEXT NOT NULL, zotero_key TEXT NOT NULL, version INTEGER DEFAULT 0,
+    data TEXT DEFAULT '{}', updated_at TEXT, PRIMARY KEY (library, kind, local_id)
+);
 CREATE TABLE IF NOT EXISTS subproblems (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, position INTEGER DEFAULT 0, created_at TEXT);
 CREATE TABLE IF NOT EXISTS critiques (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS ideas (id TEXT PRIMARY KEY, workspace_id TEXT, data TEXT, created_at TEXT);
@@ -388,6 +392,8 @@ class Database:
         self.execute("DELETE FROM reading WHERE paper_id=?", (drop,))
         self.execute("UPDATE annotations SET paper_id=? WHERE paper_id=?", (keep, drop))
         self.execute("UPDATE chat_messages SET study_id=? WHERE study_id=?", (f"paper:{keep}", f"paper:{drop}"))
+        self.execute("UPDATE OR IGNORE zotero_links SET local_id=? WHERE local_id=? AND kind IN ('item','note','attachment')", (keep, drop))
+        self.execute("DELETE FROM zotero_links WHERE local_id=? AND kind IN ('item','note','attachment')", (drop,))
         self.execute("UPDATE OR IGNORE reading_guides SET paper_id=? WHERE paper_id=?", (keep, drop))
         self.execute("DELETE FROM reading_guides WHERE paper_id=?", (drop,))
         self.execute("UPDATE OR IGNORE matrix_rows SET paper_id=? WHERE paper_id=?", (keep, drop))
@@ -754,6 +760,8 @@ class Database:
             self.execute("DELETE FROM study_papers WHERE study_id=?", (sid,))
             self.execute("DELETE FROM chat_messages WHERE workspace_id=? AND study_id=?", (wid, sid))
             self.execute("DELETE FROM studies WHERE workspace_id=? AND id=?", (wid, sid))
+            # The collection stays in Zotero: it is the reader's library. Only the link to it goes.
+            self.execute("DELETE FROM zotero_links WHERE local_id=? AND kind IN ('collection','synthesis')", (sid,))
 
     def study_papers(self, sid: str) -> list[dict]:
         rows = self.query(
@@ -877,6 +885,30 @@ class Database:
             marks = ",".join("?" * len(ids))
             return self.execute(f"DELETE FROM annotations WHERE paper_id=? AND id IN ({marks})", (pid, *ids)).rowcount
         return self.execute("DELETE FROM annotations WHERE paper_id=? AND (? IS NULL OR source=?)", (pid, source, source)).rowcount
+
+    def replace_annotations(self, pid: str, source: str, items: list[dict]) -> None:
+        """Put the marks that came from one place (the guide, Zotero) in place of the ones it gave before."""
+        with self.tx():
+            self.delete_annotations(pid, source=source)
+            self.add_annotations(pid, [{**item, "source": source} for item in items])
+
+    # ── what a study, a paper and its files are called in the reader's Zotero library ──
+    # `library` is the Zotero account, so the links made with one account are not used with another.
+    # kinds: collection, synthesis (by study id); item, note, attachment (by paper id).
+
+    def zotero_link(self, library: str, kind: str, local_id: str) -> dict | None:
+        row = self.one("SELECT * FROM zotero_links WHERE library=? AND kind=? AND local_id=?", (library, kind, local_id))
+        return {"key": row["zotero_key"], "version": int(row["version"] or 0), "data": json.loads(row["data"] or "{}"),
+                "updated_at": row["updated_at"]} if row else None
+
+    def set_zotero_link(self, library: str, kind: str, local_id: str, key: str, version: int = 0, data: dict | None = None) -> None:
+        self.execute(
+            "INSERT OR REPLACE INTO zotero_links (library, kind, local_id, zotero_key, version, data, updated_at) VALUES (?,?,?,?,?,?,?)",
+            (library, kind, local_id, key, int(version or 0), json.dumps(data or {}), now_iso()),
+        )
+
+    def drop_zotero_link(self, library: str, kind: str, local_id: str) -> None:
+        self.execute("DELETE FROM zotero_links WHERE library=? AND kind=? AND local_id=?", (library, kind, local_id))
 
     def reading_guide(self, pid: str) -> dict | None:
         row = self.one("SELECT data FROM reading_guides WHERE paper_id=?", (pid,))

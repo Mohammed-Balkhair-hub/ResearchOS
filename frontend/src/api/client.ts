@@ -46,6 +46,10 @@ export interface Settings {
   api_keys: Record<Provider, string>;
   semantic_scholar_api_key: string;
   openalex_api_key: string;
+  /** A key made at zotero.org. Masked on read, like the others. */
+  zotero_api_key: string;
+  /** The Zotero account the key belongs to, known once the key has been checked. */
+  zotero_username: string;
   pdf_parser: 'pymupdf4llm' | 'marker';
   /** Bind to 0.0.0.0 so an iPad on the same network (or Tailscale) can connect. Needs a restart to apply. */
   lan_enabled: boolean;
@@ -81,6 +85,8 @@ export interface SettingsMeta {
   llm_ready: boolean;
   /** True when the binding on disk differs from the running one (restart needed). */
   restart_required: boolean;
+  /** A Zotero key has been checked and its account is known. */
+  zotero_connected: boolean;
 }
 
 export interface SettingsResponse {
@@ -932,8 +938,9 @@ export interface Annotation {
   id: string;
   page: number;
   kind: AnnotationKind;
-  /** 'guide' marks were placed by the three-pass guide; 'user' marks are the reader's own. */
-  source: 'user' | 'guide';
+  /** 'guide' marks were placed by the three-pass guide; 'user' marks are the reader's own, made here; 'zotero' marks
+   *  are the reader's own, made in Zotero, and are changed there. */
+  source: 'user' | 'guide' | 'zotero';
   /** The pass a guide mark belongs to; 0 for the reader's own. */
   step: number;
   label: string;
@@ -987,6 +994,48 @@ export interface ReaderQuestion {
   page: number;
   quote: string;
   study_id: string | null;
+}
+
+// ───────────────────────────── Zotero ─────────────────────────────
+
+export interface ZoteroAccount {
+  user_id: string;
+  username: string;
+  library: boolean;
+  write: boolean;
+  files: boolean;
+  notes: boolean;
+}
+
+/** What the last sync of a study did. */
+export interface ZoteroReport {
+  created: number;
+  matched: number;
+  updated: number;
+  notes: number;
+  pdfs: number;
+  pdfs_unchanged: number;
+  annotations: number;
+  storage_full: boolean;
+  problems: string[];
+  collection: string;
+  synced_at: string;
+  with_pdfs: boolean;
+  papers: number;
+}
+
+export interface ZoteroStatus {
+  connected: boolean;
+  has_key: boolean;
+  username: string;
+  collection_url: string | null;
+  last: ZoteroReport | null;
+  /** PDFs a sync would send for the first time, and their size. */
+  pdf_count: number;
+  pdf_bytes: number;
+  running: boolean;
+  progress: { stage: string; done: number; total: number } | null;
+  error: string | null;
 }
 
 // ───────────────────────────── Connection ─────────────────────────────
@@ -1262,6 +1311,14 @@ export const api = {
   getReaderChat: (id: string, paperId: string) => get<ChatMessage[]>(`/workspaces/${id}/papers/${paperId}/reader/chat`),
   clearReaderChat: (id: string, paperId: string) => del<void>(`/workspaces/${id}/papers/${paperId}/reader/chat`),
 
+  // Zotero
+  /** Asks Zotero whose key is saved in Settings and what it may do. */
+  checkZotero: () => post<ZoteroAccount>('/zotero/check'),
+  getStudyZotero: (id: string, studyId: string) => get<ZoteroStatus>(`/workspaces/${id}/studies/${studyId}/zotero`),
+  syncStudyZotero: (id: string, studyId: string, withPdfs: boolean) =>
+    post<ZoteroStatus>(`/workspaces/${id}/studies/${studyId}/zotero`, { with_pdfs: withPdfs }),
+  /** Brings one paper's Zotero annotations up to date. */
+  pullZotero: (id: string, paperId: string) => post<{ linked: boolean; annotations: Annotation[] }>(`/workspaces/${id}/papers/${paperId}/zotero/pull`),
   getCritiques: (id: string) => get<IdeaCritique[]>(`/workspaces/${id}/critiques`),
   deleteCritique: (id: string, critiqueId: string) => del<void>(`/workspaces/${id}/critiques/${critiqueId}`),
 

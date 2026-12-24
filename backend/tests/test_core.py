@@ -23,12 +23,13 @@ sys.path.insert(0, str(BACKEND / "tests"))
 _tmp = tempfile.mkdtemp(prefix="researchos-test-")
 os.environ["RESEARCHOS_DATA_DIR"] = _tmp
 
-from core import config, frontier, frontier_view, graph_auditor, ideas, merge, pairing, pdf_extractor, pipeline, query_builder, reader, study, watch  # noqa: E402
+from core import config, frontier, frontier_view, graph_auditor, ideas, merge, pairing, pdf_extractor, pipeline, query_builder, reader, study, watch, zotero  # noqa: E402
 from core.db import Database  # noqa: E402
 from core.llm_client import LLMClient, LLMError, _Reply, extract_json  # noqa: E402
 from core.runtime import RunContext  # noqa: E402
 from core.schemas import LLMTriage, PaperRecord, clean_arxiv_id, clean_doi  # noqa: E402
 from fake_llm import FakeLLM  # noqa: E402
+from fake_zotero import FakeZotero  # noqa: E402
 
 
 @pytest.fixture()
@@ -1594,6 +1595,149 @@ def test_a_paper_is_marked_for_three_passes_and_every_mark_is_a_passage_that_is_
         assert len(db.annotations(pid)) == 16 and db.reading(pid)["step"] == 2
 
 
+def test_a_study_goes_to_zotero_and_what_is_annotated_there_comes_back(db):
+    import pymupdf
+
+    wid = db.create_workspace("W", "sparse autoencoders", "", {})
+    sid = study.create(db, wid, None, "Features split when the dictionary grows", "Splitting study")
+    nested = db.upsert_paper(PaperRecord(title="Sparse dictionaries that do not split their features", year=2025, doi="10.1/zot-nested",
+                                         authors=["Ada Reader", "Grace B. Hopper"], venue="Journal of Dictionaries", abstract="A nested objective."))
+    preprint = db.upsert_paper(PaperRecord(title="A preprint about ladders of dictionary sizes", year=2026, arxiv_id="2601.00001", authors=["Plato"]))
+    known = db.upsert_paper(PaperRecord(title="Scaling and evaluating sparse autoencoders", year=2025, doi="10.1/zot-known", authors=["Leo Gao"],
+                                        venue="International Conference on Learning Representations"))
+    for position, (pid, stage) in enumerate([(nested, "core"), (preprint, "frontier"), (known, "foundations")]):
+        db.add_to_workspace(wid, pid, "manual", "manual", False, "test")
+        db.add_study_paper(sid, pid, stage=stage)
+    db.set_reading(nested, status="reading", note="## What it claims\n\n- Splitting is an **artefact** of training.\n- See [the code](https://example.org/code).\n\n> check table 2")
+    db.update_study(sid, overview_note="Nested objectives look like the way forward.")
+    _write_pdf(config.pdf_dir() / f"{nested}.pdf")
+    db.add_annotations(nested, [
+        reader.clean_annotation({"kind": "highlight", "page": 1, "color": "#3B9BF5", "quote": "mine", "data": {"rects": [[0.2, 0.3, 0.4, 0.015]]}}),
+        {"page": 2, "kind": "highlight", "source": "guide", "step": 2, "label": "method", "color": reader.STEP_COLOR[2], "quote": "theirs",
+         "note": "The key step.", "data": {"rects": [[0.1, 0.2, 0.5, 0.015]]}},
+    ])
+
+    # The reader's library already has one of the papers, filed and tagged their own way.
+    fake = FakeZotero()
+    fake.refuse_fields = {"archiveID"}  # an older schema: the preprint has to go in its plain form
+    theirs = fake.add({"itemType": "conferencePaper", "title": "Scaling and Evaluating Sparse Autoencoders", "DOI": "10.1/ZOT-KNOWN",
+                       "tags": [{"tag": "to-cite"}, {"tag": "Read"}], "collections": ["OLDCOLL1"], "creators": [], "abstractNote": "Their own abstract."})
+    client = fake.client()
+    z = zotero.Zotero("goodkey", client)
+
+    async def sync(with_pdfs: bool = True) -> dict:
+        await z.whoami()
+        return await zotero.sync_study(db, wid, sid, z, with_pdfs)
+
+    report = asyncio.run(sync())
+    assert (report["created"], report["matched"], report["updated"], report["notes"], report["pdfs"]) == (2, 1, 1, 2, 1) and not report["problems"]
+    [collection] = fake.collections.values()
+    assert collection["data"]["name"] == "Splitting study" and report["collection"] == collection["key"]
+    by_title = {i["data"].get("title"): i["data"] for i in fake.items.values() if i["data"].get("title")}
+    article = by_title["Sparse dictionaries that do not split their features"]
+    assert article["itemType"] == "journalArticle" and article["publicationTitle"] == "Journal of Dictionaries" and article["DOI"] == "10.1/zot-nested"
+    assert article["creators"][1] == {"creatorType": "author", "firstName": "Grace B.", "lastName": "Hopper"}
+    assert {t["tag"] for t in article["tags"]} == {"ResearchOS", "Core methods", "Reading"} and article["collections"] == [collection["key"]]
+    plain = by_title["A preprint about ladders of dictionary sizes"]
+    assert plain["itemType"] == "journalArticle" and "archiveID" not in plain and "arXiv: 2601.00001" in plain["extra"]
+    assert plain["creators"] == [{"creatorType": "author", "name": "Plato"}]
+    # The item the library already had is matched, not copied: its own details, tags and collection stay.
+    mine = fake.items[theirs]["data"]
+    assert len([i for i in fake.items.values() if (i["data"].get("DOI") or "").lower() == "10.1/zot-known"]) == 1
+    assert mine["abstractNote"] == "Their own abstract." and mine["title"] == "Scaling and Evaluating Sparse Autoencoders"
+    assert {t["tag"] for t in mine["tags"]} == {"to-cite", "ResearchOS", "Foundations", "To read"}  # "Read" was ours to manage, "to-cite" was not
+    assert mine["collections"] == ["OLDCOLL1", collection["key"]]
+    # Notes: the reader's on the paper as a child note, the study's synthesis in the collection.
+    notes = [i["data"] for i in fake.items.values() if i["data"]["itemType"] == "note"]
+    child = next(n for n in notes if n.get("parentItem"))
+    assert fake.items[child["parentItem"]]["data"]["title"].startswith("Sparse dictionaries")
+    assert "<h1>ResearchOS notes</h1>" in child["note"] and "<h3>What it claims</h3>" in child["note"]
+    assert "<li>Splitting is an <strong>artefact</strong> of training.</li>" in child["note"] and '<a href="https://example.org/code">the code</a>' in child["note"]
+    assert "<blockquote><p>check table 2</p></blockquote>" in child["note"]
+    loose = next(n for n in notes if not n.get("parentItem"))
+    assert loose["collections"] == [collection["key"]] and "Synthesis: Splitting study" in loose["note"]
+    # The PDF went up under the paper with the marks made here written into it.
+    [attachment] = [i for i in fake.items.values() if i["data"]["itemType"] == "attachment"]
+    assert attachment["data"]["parentItem"] == child["parentItem"] and attachment["data"]["title"] == "PDF (ResearchOS)" and attachment["data"]["md5"]
+    with pymupdf.open(stream=fake.files_stored[attachment["key"]], filetype="pdf") as sent:
+        assert sorted(a.type[1] for page in sent for a in page.annots()) == ["Highlight", "Highlight"]
+
+    # In Zotero the reader annotates that PDF. Zotero measures from the bottom left, in points.
+    att = attachment["key"]
+    fake.annotate(att, "highlight", {"pageIndex": 0, "rects": [[72, 700, 300, 712], [72, 686, 200, 698]]}, annotationText="a nested training objective",
+                  annotationComment="This is the idea.", annotationColor="#5fb236")
+    fake.annotate(att, "underline", {"pageIndex": 1, "rects": [[72, 500, 172, 512]]}, annotationText="single encoder")
+    fake.annotate(att, "note", {"pageIndex": 2, "rects": [[500, 780, 522, 802]]}, annotationComment="Ask about the threshold.")
+    fake.annotate(att, "ink", {"pageIndex": 0, "width": 2, "paths": [[100, 100, 150, 120, 200, 100], [300, 300, 310, 310]]})
+    fake.annotate(att, "image", {"pageIndex": 1, "rects": [[100, 200, 300, 400]]}, annotationComment="The key figure.")
+    # ...and imports the annotations that were inside the PDF, so one of ours comes back as Zotero's.
+    fake.annotate(att, "highlight", {"pageIndex": 0, "rects": [[0.2 * 595, 842 * (1 - 0.3 - 0.015), 0.6 * 595, 842 * (1 - 0.3)]]}, annotationText="mine")
+    writes_before = [c for c in fake.calls if c.startswith("POST")]
+    second = asyncio.run(sync())
+    assert (second["created"], second["matched"], second["updated"], second["notes"], second["pdfs"], second["pdfs_unchanged"]) == (0, 0, 0, 0, 0, 1)
+    assert [c for c in fake.calls if c.startswith("POST")] == writes_before  # nothing changed here, so nothing was written there
+    back = {m["id"]: m for m in db.annotations(nested, source="zotero")}
+    assert second["annotations"] == len(back) == 6  # highlight, underline, note, two pen strokes, the boxed area; our own is not doubled
+    high = next(m for m in back.values() if m["label"] == "highlight")
+    assert high["page"] == 1 and high["quote"] == "a nested training objective" and high["note"] == "This is the idea." and high["color"] == "#5fb236"
+    assert high["data"]["rects"][0] == [round(72 / 595, 4), round(1 - 712 / 842, 4), round(228 / 595, 4), round(12 / 842, 4)] and len(high["data"]["rects"]) == 2
+    under = next(m for m in back.values() if m["label"] == "underline")
+    assert under["kind"] == "highlight" and under["data"]["rects"][0][3] < 0.003 and under["data"]["rects"][0][1] > 1 - 512 / 842  # a line under the words
+    pin = next(m for m in back.values() if m["label"] == "note")
+    assert pin["kind"] == "note" and pin["page"] == 3 and pin["note"] == "Ask about the threshold." and abs(pin["data"]["y"] - (1 - 802 / 842)) < 1e-3
+    strokes = sorted((m for m in back.values() if m["label"] == "ink"), key=lambda m: m["id"])
+    assert [len(m["data"]["pts"]) for m in strokes] == [6, 4] and strokes[0]["data"]["pts"][:2] == [round(100 / 595, 4), round(1 - 100 / 842, 4)]
+    area = next(m for m in back.values() if m["label"] == "image")
+    assert area["kind"] == "ink" and len(area["data"]["pts"]) == 10 and area["note"] == "The key figure."
+    assert all(m["source"] == "zotero" for m in back.values()) and len(db.annotations(nested, source="user")) == 1
+    assert "a nested training objective" in reader.marks_as_notes(db, nested)  # a highlight made in Zotero is the reader's own too
+
+    # A new mark here, a paper finished, a study renamed: only those travel. Zotero's annotations stay on the PDF.
+    db.add_annotations(nested, [reader.clean_annotation({"kind": "ink", "page": 1, "data": {"pts": [0.5, 0.5, 0.6, 0.6], "w": 0.003}})])
+    db.set_reading(known, status="done")
+    db.update_study(sid, title="Splitting, renamed")
+    old_md5 = attachment["data"]["md5"]
+    third = asyncio.run(sync())
+    assert (third["created"], third["updated"], third["pdfs"], third["annotations"]) == (0, 1, 1, 6) and collection["data"]["name"] == "Splitting, renamed"
+    assert {t["tag"] for t in fake.items[theirs]["data"]["tags"]} == {"to-cite", "ResearchOS", "Foundations", "Read"}
+    assert attachment["data"]["md5"] != old_md5 and len([i for i in fake.items.values() if i["data"]["itemType"] == "attachment"]) == 1
+    with pymupdf.open(stream=fake.files_stored[att], filetype="pdf") as sent:
+        kinds = sorted(a.type[1] for page in sent for a in page.annots())
+    assert kinds == ["Highlight", "Highlight", "Ink"]  # ours only: what was made in Zotero is not sent back to it
+    assert len([i for i in fake.items.values() if i["data"].get("parentItem") == att]) == 6
+
+    # An annotation removed in Zotero disappears here; a paper thrown away there is made again.
+    gone = next(k for k, i in fake.items.items() if i["data"].get("annotationType") == "note")
+    del fake.items[gone]
+    fake.items[theirs]["data"]["deleted"] = 1
+    fourth = asyncio.run(sync(with_pdfs=False))
+    assert fourth["annotations"] == 5 and fourth["created"] == 1 and fourth["pdfs"] == 0
+    assert len([i for i in fake.items.values() if (i["data"].get("DOI") or "").lower() == "10.1/zot-known" and not i["data"].get("deleted")]) == 1
+
+    # Storage full: the PDF stays behind, with the reason, and everything else is still synced.
+    _write_pdf(config.pdf_dir() / f"{preprint}.pdf")
+    fake.quota_full = True
+    full = asyncio.run(sync())
+    assert full["storage_full"] and full["pdfs"] == 0 and any("storage is full" in p for p in full["problems"])
+    fake.quota_full = False
+    assert asyncio.run(sync())["pdfs"] == 1
+
+    # What a sync would send, before it is sent; and a paper whose PDF is not in Zotero has nothing to bring back.
+    assert zotero.estimate(db, "4242", sid) == {"pdf_count": 0, "pdf_bytes": 0}
+    assert zotero.estimate(db, "someone-else", sid)["pdf_count"] == 2
+    assert asyncio.run(zotero.pull_paper(db, z, known)) is None
+
+    # A key Zotero does not know, and a key that may not write, are explained.
+    with pytest.raises(zotero.ZoteroError, match="does not recognise this key"):
+        asyncio.run(zotero.Zotero("wrong", client).whoami())
+    fake.write = False
+    assert asyncio.run(z.whoami()) == {"user_id": "4242", "username": "reader", "library": True, "write": False, "files": True, "notes": True}
+    db.set_reading(preprint, status="done")  # something to write, with a key that may not
+    with pytest.raises(zotero.ZoteroError, match="write access"):
+        asyncio.run(zotero.sync_study(db, wid, sid, z, False))
+    asyncio.run(client.aclose())
+
+
 def test_workspaces_merge_into_a_new_one_with_each_paper_once_and_the_sources_left_alone(db):
     config.reset_cache()
     config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
@@ -1999,6 +2143,42 @@ def test_study_routes_matrix_editing_and_exports_over_http():
         finally:
             c.app.state.llm = real_llm
         assert c.get(f"{base}/papers/nope/reader").status_code == 404
+
+        # Zotero: nothing happens without a key; with one, a study is sent in the background and reports what it did.
+        status = c.get(f"{sbase}/zotero").json()
+        assert not status["connected"] and not status["has_key"] and status["last"] is None and status["pdf_count"] == 1 and not status["running"]
+        assert c.post(f"{sbase}/zotero", json={"with_pdfs": True}).status_code == 400
+        assert c.post("/api/zotero/check").status_code == 400
+        assert c.post(f"{rbase}/zotero/pull").json() == {"linked": False, "annotations": []}
+        pretend = FakeZotero()
+        real_client, zotero.make_client = zotero.make_client, pretend.client
+        try:
+            shown = c.put("/api/settings", json={"zotero_api_key": "not-the-key"}).json()
+            assert shown["settings"]["zotero_api_key"].startswith("••••") and not shown["meta"]["zotero_connected"]
+            refused = c.post("/api/zotero/check")
+            assert refused.status_code == 400 and "does not recognise this key" in refused.json()["detail"]
+            c.put("/api/settings", json={"zotero_api_key": "goodkey"})
+            assert c.post("/api/zotero/check").json()["username"] == "reader"
+            assert c.get("/api/settings").json()["meta"]["zotero_connected"]
+            started = c.post(f"{sbase}/zotero", json={"with_pdfs": True}).json()
+            assert started["connected"] and started["username"] == "reader"
+            for _ in range(200):
+                status = c.get(f"{sbase}/zotero").json()
+                if not status["running"]:
+                    break
+            assert status["error"] is None and status["last"]["created"] == 1 and status["last"]["pdfs"] == 1 and status["pdf_count"] == 0
+            assert status["collection_url"] == f"https://www.zotero.org/reader/collections/{status['last']['collection']}"
+            attached = next(k for k, i in pretend.items.items() if i["data"]["itemType"] == "attachment")
+            pretend.annotate(attached, "highlight", {"pageIndex": 0, "rects": [[72, 700, 300, 712]]}, annotationText="made in Zotero")
+            pulled = c.post(f"{rbase}/zotero/pull").json()
+            assert pulled["linked"] and [a["quote"] for a in pulled["annotations"]] == ["made in Zotero"] and pulled["annotations"][0]["source"] == "zotero"
+            assert "made in Zotero" in [a["quote"] for a in c.get(f"{rbase}/reader").json()["annotations"]]
+            # Another key is another account: the links made with the first are not used with it.
+            c.put("/api/settings", json={"zotero_api_key": "another-key"})
+            assert not c.get("/api/settings").json()["meta"]["zotero_connected"] and c.get(f"{sbase}/zotero").json()["last"] is None
+        finally:
+            zotero.make_client = real_client
+            c.put("/api/settings", json={"zotero_api_key": ""})
 
         pack = c.get(f"{sbase}/context?detail=compact").json()
         assert "Long-range GNNs" in pack["markdown"] and "Message passing" in pack["markdown"] and "Read section 3." in pack["markdown"]

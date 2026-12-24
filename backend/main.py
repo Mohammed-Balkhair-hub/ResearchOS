@@ -32,7 +32,7 @@ BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from core import config, frontier_view, graph_auditor, merge, pairing, pdf_extractor, pipeline, reader, study, synthesis_agents, watch  # noqa: E402
+from core import config, frontier_view, graph_auditor, merge, pairing, pdf_extractor, pipeline, reader, study, synthesis_agents, watch, zotero  # noqa: E402
 from core.db import Database, new_id, now_iso  # noqa: E402
 from core.discovery import Sources, SourceUnavailable  # noqa: E402
 from core.llm_client import LLMClient, LLMError  # noqa: E402
@@ -224,6 +224,10 @@ class AnnotationPatch(BaseModel):
 
 class AnnotationIds(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=2000)
+
+
+class ZoteroSyncBody(BaseModel):
+    with_pdfs: bool = False
 
 
 class GuideBody(BaseModel):
@@ -494,6 +498,8 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
                 "version": config.VERSION, "host": bound_host, "port": port,
                 "lan_urls": [f"http://{ip}:{port}" for ip in config.lan_addresses()],
                 "lan_active": lan_active, "llm_ready": llm().ready(), "restart_required": settings.lan_enabled != lan_active,
+                # A key has been checked and the account it belongs to is known.
+                "zotero_connected": bool(settings.zotero_api_key and settings.zotero_user_id),
             },
         }
 
@@ -1022,6 +1028,56 @@ def create_app(bound_host: str = "127.0.0.1", port: int = config.DEFAULT_PORT) -
 
         return StreamingResponse(events(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+    # ── Zotero ────────────────────────────────────────────────────────────
+
+    @app.post("/api/zotero/check")
+    async def zotero_check() -> dict:
+        """Ask Zotero whose key is in Settings and what it may do."""
+        try:
+            return await zotero.check()
+        except zotero.ZoteroError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    def zotero_status(wid: str, sid: str) -> dict:
+        known = zotero.connection()
+        link = db().zotero_link(known["user_id"], "collection", sid) if known["user_id"] else None
+        return {
+            "connected": bool(known["has_key"] and known["user_id"]), "has_key": known["has_key"], "username": known["username"],
+            "collection_url": f"https://www.zotero.org/{known['username']}/collections/{link['key']}" if link and known["username"] else None,
+            "last": (link or {}).get("data", {}).get("last"),
+            **zotero.estimate(db(), known["user_id"], sid), **zotero.sync_state(sid),
+        }
+
+    @app.get("/api/workspaces/{wid}/studies/{sid}/zotero")
+    async def get_zotero(wid: str, sid: str) -> dict:
+        study_or_404(wid, sid)
+        return zotero_status(wid, sid)
+
+    @app.post("/api/workspaces/{wid}/studies/{sid}/zotero")
+    async def sync_zotero(wid: str, sid: str, body: ZoteroSyncBody) -> dict:
+        """Send the study to Zotero and bring back what was annotated there. Runs beside any job."""
+        study_or_404(wid, sid)
+        if not config.load_settings().zotero_api_key:
+            raise HTTPException(400, f"Add a Zotero API key in Settings first. Make one at {zotero.KEY_PAGE}.")
+        zotero.start_sync(db(), wid, sid, body.with_pdfs, lambda: study_changed(wid, sid))
+        return zotero_status(wid, sid)
+
+    @app.post("/api/workspaces/{wid}/papers/{pid}/zotero/pull")
+    async def pull_zotero(wid: str, pid: str) -> dict:
+        """Bring one paper's Zotero annotations up to date, for the reading room as it opens."""
+        reader_paper(wid, pid)
+        settings = config.load_settings()
+        if not (settings.zotero_api_key and settings.zotero_user_id) or not db().zotero_link(settings.zotero_user_id, "attachment", pid):
+            return {"linked": False, "annotations": []}
+        client = zotero.make_client()
+        try:
+            await zotero.pull_paper(db(), zotero.Zotero(settings.zotero_api_key, client, settings.zotero_user_id), pid)
+        except zotero.ZoteroError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        finally:
+            await client.aclose()
+        return {"linked": True, "annotations": db().annotations(pid, source="zotero")}
 
     # ── frontier and studies ──────────────────────────────────────────────
 

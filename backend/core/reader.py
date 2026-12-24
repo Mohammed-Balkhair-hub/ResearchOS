@@ -535,9 +535,11 @@ def _rgb(color: str) -> tuple[float, float, float]:
         return (1.0, 0.8, 0.0)
 
 
-def annotated_pdf(db: Database, paper_id: str) -> bytes | None:
+def annotated_pdf(db: Database, paper_id: str, sources: tuple[str, ...] | None = None) -> bytes | None:
     """The PDF with every mark written into it as a standard annotation, so another reader
-    (Zotero, Preview, GoodNotes, Acrobat) shows the same highlights, pen strokes and notes."""
+    (Zotero, Preview, GoodNotes, Acrobat) shows the same highlights, pen strokes and notes.
+    `sources` keeps only the marks made in those places (the copy sent to Zotero leaves out the
+    marks that came from Zotero, which it already has)."""
     import pymupdf
 
     path = pdf_file(paper_id)
@@ -545,7 +547,7 @@ def annotated_pdf(db: Database, paper_id: str) -> bytes | None:
         return None
     with pymupdf.open(path) as doc:
         for a in db.annotations(paper_id):
-            if not 1 <= a["page"] <= doc.page_count:
+            if not 1 <= a["page"] <= doc.page_count or (sources is not None and a["source"] not in sources):
                 continue
             page = doc[a["page"] - 1]
             w, h, back = page.rect.width, page.rect.height, page.derotation_matrix
@@ -579,9 +581,10 @@ def annotated_pdf(db: Database, paper_id: str) -> bytes | None:
 
 
 def marks_as_notes(db: Database, paper_id: str) -> str:
-    """The reader's own highlights and notes as Markdown, in page order, for the paper's notes."""
+    """The reader's own highlights and notes as Markdown, in page order, for the paper's notes.
+    Marks made in Zotero are the reader's own too."""
     lines = []
-    for a in db.annotations(paper_id, source="user"):
+    for a in (m for m in db.annotations(paper_id) if m["source"] != "guide"):
         if a["kind"] == "highlight" and a["quote"].strip():
             lines.append(f"- “{' '.join(a['quote'].split())}” (p. {a['page']})" + (f"\n  - {a['note'].strip()}" if a["note"].strip() else ""))
         elif a["kind"] == "note" and a["note"].strip():

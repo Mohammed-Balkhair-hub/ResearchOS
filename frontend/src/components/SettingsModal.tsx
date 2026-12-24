@@ -14,7 +14,7 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
-import { ApiError, api, type PairingInfo, type Provider, type Settings, type SettingsResponse, type Tier } from '../api/client';
+import { ApiError, api, type PairingInfo, type Provider, type Settings, type SettingsResponse, type Tier, type ZoteroAccount } from '../api/client';
 import { errorMessage, relTime } from '../lib/format';
 import { useApp } from '../lib/store';
 import { InlineError, LoadingState, Modal, Spinner, Switch } from '../lib/ui';
@@ -53,6 +53,8 @@ export default function SettingsModal() {
   const [keyEdits, setKeyEdits] = useState<Record<Provider, KeyEdit>>({ gemini: KEEP, openai: KEEP, anthropic: KEEP, openrouter: KEEP });
   const [s2Edit, setS2Edit] = useState<KeyEdit>(KEEP);
   const [oaEdit, setOaEdit] = useState<KeyEdit>(KEEP);
+  const [zoEdit, setZoEdit] = useState<KeyEdit>(KEEP);
+  const [zoCheck, setZoCheck] = useState<{ busy: boolean; account?: ZoteroAccount; error?: string }>({ busy: false });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [testing, setTesting] = useState<Tier | null>(null);
@@ -82,10 +84,12 @@ export default function SettingsModal() {
 
   const dirty = useMemo(() => {
     if (!draft || !saved) return false;
-    if (JSON.stringify({ ...draft, api_keys: null }) !== JSON.stringify({ ...saved, api_keys: null })) return true;
-    if (s2Edit.kind !== 'keep' || oaEdit.kind !== 'keep') return true;
+    // The Zotero account is filled in by the server when a key is checked: it is not something edited here.
+    const editable = (v: Settings) => JSON.stringify({ ...v, api_keys: null, zotero_username: null, zotero_user_id: null });
+    if (editable(draft) !== editable(saved)) return true;
+    if (s2Edit.kind !== 'keep' || oaEdit.kind !== 'keep' || zoEdit.kind !== 'keep') return true;
     return PROVIDERS.some((p) => keyEdits[p].kind !== 'keep');
-  }, [draft, saved, keyEdits, s2Edit, oaEdit]);
+  }, [draft, saved, keyEdits, s2Edit, oaEdit, zoEdit]);
 
   const close = () => {
     if (dirty && !window.confirm('Discard unsaved settings?')) return;
@@ -127,6 +131,8 @@ export default function SettingsModal() {
       if (s2Edit.kind === 'clear') body.semantic_scholar_api_key = '';
       if (oaEdit.kind === 'set') body.openalex_api_key = oaEdit.value.trim();
       if (oaEdit.kind === 'clear') body.openalex_api_key = '';
+      if (zoEdit.kind === 'set') body.zotero_api_key = zoEdit.value.trim();
+      if (zoEdit.kind === 'clear') body.zotero_api_key = '';
 
       const next = await api.saveSettings(body);
       setSettings(next);
@@ -134,6 +140,8 @@ export default function SettingsModal() {
       setKeyEdits({ gemini: KEEP, openai: KEEP, anthropic: KEEP, openrouter: KEEP });
       setS2Edit(KEEP);
       setOaEdit(KEEP);
+      if (zoEdit.kind !== 'keep') setZoCheck({ busy: false });
+      setZoEdit(KEEP);
       return next;
     } catch (err) {
       setError(errorMessage(err, 'Settings could not be saved.'));
@@ -474,6 +482,71 @@ export default function SettingsModal() {
                 />
               </div>
             </fieldset>
+          </Section>
+
+          {/* ── Zotero ── */}
+          <Section
+            title="Zotero"
+            description="Send a study to your Zotero library as a collection, with your notes and the PDFs you marked, and bring back what you annotate in Zotero."
+          >
+            <SecretField
+              id="key-zotero"
+              label="Zotero API key"
+              saved={saved.zotero_api_key}
+              edit={zoEdit}
+              onEdit={setZoEdit}
+              help={
+                <>
+                  <a href="https://www.zotero.org/settings/keys/new" target="_blank" rel="noopener noreferrer" className="text-link underline decoration-link/40 underline-offset-2">
+                    Create a key at zotero.org
+                  </a>{' '}
+                  and allow three things under Personal Library: library access, notes access and write access. Then paste it here.
+                </>
+              }
+            />
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={zoCheck.busy || saving || !(saved.zotero_api_key || zoEdit.kind === 'set') || zoEdit.kind === 'clear'}
+                onClick={async () => {
+                  setZoCheck({ busy: true });
+                  // The key in the box is saved first: Zotero is asked about the key that will be used.
+                  if (dirty && !(await save())) return setZoCheck({ busy: false });
+                  try {
+                    const account = await api.checkZotero();
+                    setZoCheck({ busy: false, account });
+                    await reloadSettings();
+                  } catch (err) {
+                    setZoCheck({ busy: false, error: errorMessage(err, 'Zotero could not be reached.') });
+                  }
+                }}
+              >
+                {zoCheck.busy ? <Spinner size={15} /> : <PlugZap size={15} aria-hidden="true" />}
+                {dirty && zoEdit.kind === 'set' ? 'Save and check the connection' : 'Check the connection'}
+              </button>
+              {!zoCheck.account && !zoCheck.error && saved.zotero_username && saved.zotero_api_key && zoEdit.kind === 'keep' && (
+                <span className="text-[13px] text-ink-2">Connected as {saved.zotero_username}.</span>
+              )}
+            </div>
+            {zoCheck.account && (
+              <p className="mt-2 text-[13px] leading-relaxed text-ink" role="status">
+                Connected as <span className="font-semibold">{zoCheck.account.username}</span>.{' '}
+                {zoCheck.account.library && zoCheck.account.write
+                  ? zoCheck.account.files
+                    ? 'This key can write to your library and upload PDFs.'
+                    : 'This key can write to your library but cannot upload PDFs. Allow file access to send PDFs.'
+                  : 'This key cannot write to your library. Edit it at zotero.org and allow library and write access.'}
+              </p>
+            )}
+            {zoCheck.error && (
+              <div className="mt-2">
+                <InlineError message={zoCheck.error} />
+              </div>
+            )}
+            <p className="mt-2 text-xs leading-relaxed text-ink-3">
+              The key stays on this computer and is sent only to zotero.org. To sync, open a study and choose Sync with Zotero in its menu.
+            </p>
           </Section>
 
           {/* ── iPad access ── */}

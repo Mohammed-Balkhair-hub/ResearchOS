@@ -204,6 +204,11 @@ class Settings(BaseModel):
     api_keys: dict[str, str] = Field(default_factory=lambda: {p: "" for p in PROVIDERS})
     semantic_scholar_api_key: str = ""
     openalex_api_key: str = ""
+    # A key the user makes at zotero.org (Settings → API Keys). The account it belongs to is filled in
+    # when the key is checked; a study's links to Zotero items are kept per account.
+    zotero_api_key: str = ""
+    zotero_user_id: str = ""
+    zotero_username: str = ""
     pdf_parser: Literal["pymupdf4llm", "marker"] = "pymupdf4llm"
     lan_enabled: bool = False
     # Devices paired over the local network: {id, name, token_hash, created_at, last_seen}. Managed by
@@ -291,6 +296,11 @@ def update_settings(partial: dict) -> Settings:
                         current["api_keys"][provider] = secret_value(key_value, current["api_keys"].get(provider, ""))
             elif key in ("semantic_scholar_api_key", "openalex_api_key"):
                 current[key] = secret_value(value, current[key])
+            elif key == "zotero_api_key":
+                fresh = secret_value(value, current[key])
+                if fresh != current[key]:  # another key may belong to another account
+                    current["zotero_user_id"] = current["zotero_username"] = ""
+                current[key] = fresh
             elif key == "models" and isinstance(value, dict):
                 for tier in TIERS:
                     if isinstance(value.get(tier), str) and value[tier].strip():
@@ -311,6 +321,7 @@ def public_settings(settings: Settings) -> dict:
     data["api_keys"] = {p: mask(settings.api_keys.get(p, "")) for p in PROVIDERS}
     data["semantic_scholar_api_key"] = mask(settings.semantic_scholar_api_key)
     data["openalex_api_key"] = mask(settings.openalex_api_key)
+    data["zotero_api_key"] = mask(settings.zotero_api_key)
     return data
 
 

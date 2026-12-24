@@ -142,6 +142,23 @@ export default function PaperReader({ paperId, studyId, onClose }: { paperId: st
     };
   }, [wid, paperId, hasPdf]);
 
+  // What was annotated in Zotero since last time. The paper is readable meanwhile; a failure here is
+  // not worth interrupting the reader for, and the last marks brought from Zotero stay on the page.
+  const zoteroConnected = settings?.meta.zotero_connected ?? false;
+  useEffect(() => {
+    if (!wid || !zoteroConnected || !hasPdf) return;
+    let cancelled = false;
+    api
+      .pullZotero(wid, paperId)
+      .then((res) => {
+        if (!cancelled && res.linked) setMarks((prev) => [...prev.filter((m) => m.source !== 'zotero'), ...res.annotations]);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [wid, paperId, zoteroConnected, hasPdf]);
+
   // While the guide is being written, look for it. The reader's own marks are left as they are on screen.
   const guideRunning = view?.guide_state.running ?? false;
   useEffect(() => {
@@ -151,7 +168,7 @@ export default function PaperReader({ paperId, studyId, onClose }: { paperId: st
         const next = await api.getReader(wid, paperId, studyId);
         setView(next);
         if (!next.guide_state.running) {
-          setMarks((prev) => [...prev.filter((m) => m.source === 'user'), ...next.annotations.filter((m) => m.source === 'guide')]);
+          setMarks((prev) => [...prev.filter((m) => m.source !== 'guide'), ...next.annotations.filter((m) => m.source === 'guide')]);
           if (next.guide && !next.guide_state.error) {
             setPass(1);
             setShowAll(false);
@@ -341,7 +358,7 @@ export default function PaperReader({ paperId, studyId, onClose }: { paperId: st
     try {
       const next = await api.removeGuide(wid, paperId, studyId);
       setView(next);
-      setMarks((prev) => prev.filter((m) => m.source === 'user'));
+      setMarks((prev) => prev.filter((m) => m.source !== 'guide'));
     } catch (err) {
       reportError(err);
     }
@@ -404,7 +421,7 @@ export default function PaperReader({ paperId, studyId, onClose }: { paperId: st
     }
   };
 
-  const shown = useMemo(() => marks.filter((m) => m.source === 'user' || showAll || m.step === pass), [marks, showAll, pass]);
+  const shown = useMemo(() => marks.filter((m) => m.source !== 'guide' || showAll || m.step === pass), [marks, showAll, pass]);
   const pen = useMemo<PenStyle>(() => ({ color: inkColor, width: PEN_WIDTHS[inkWidth], marker }), [inkColor, inkWidth, marker]);
   const pickedMark = picked ? (marks.find((m) => m.id === picked.id) ?? null) : null;
 
@@ -624,7 +641,9 @@ export default function PaperReader({ paperId, studyId, onClose }: { paperId: st
               <button type="button" className={`chip shrink-0 ${showAll ? 'chip-on' : ''}`} aria-pressed={showAll} onClick={() => setShowAll((v) => !v)}>
                 All passes
               </button>
-              <span className="ml-auto hidden shrink-0 text-ink-3 lg:inline">Blue, purple and orange are yours.</span>
+              <span className="ml-auto hidden shrink-0 text-ink-3 lg:inline">
+                {marks.some((m) => m.source === 'zotero') ? 'Other colours are yours, made here or in Zotero.' : 'Blue, purple and orange are yours.'}
+              </span>
             </>
           ) : view.guide_state.running ? (
             <span className="flex items-center gap-2 py-1 text-ink-2">
@@ -909,13 +928,13 @@ function MarkCard({
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(mark.note);
-  const latest = useRef({ draft, saved: mark.note, onChange, onDiscard, kind: mark.kind, removed: false });
-  latest.current = { ...latest.current, draft, saved: mark.note, onChange, onDiscard, kind: mark.kind };
+  const latest = useRef({ draft, saved: mark.note, onChange, onDiscard, kind: mark.kind, mine: mark.source === 'user', removed: false });
+  latest.current = { ...latest.current, draft, saved: mark.note, onChange, onDiscard, kind: mark.kind, mine: mark.source === 'user' };
   // The note is kept when the card closes, however it closes. A page note left empty is taken away.
   useEffect(
     () => () => {
       const now = latest.current;
-      if (now.removed) return;
+      if (now.removed || !now.mine) return; // only a mark made here can be changed here
       if (now.kind === 'note' && !now.draft.trim()) now.onDiscard();
       else if (now.draft !== now.saved) now.onChange({ note: now.draft });
     },
@@ -931,6 +950,7 @@ function MarkCard({
     if (mark.kind === 'note' && !mark.note) noteBox.current?.focus({ preventScroll: true });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const guide = mark.source === 'guide';
+  const fromZotero = mark.source === 'zotero';
   const passInfo = view.passes.find((p) => p.step === mark.step);
   const colors = mark.kind === 'ink' ? view.ink_colors : view.user_colors;
 
@@ -945,6 +965,16 @@ function MarkCard({
           </div>
           {mark.note && <p className="text-[13px] leading-relaxed text-ink">{mark.note}</p>}
           <p className="text-xs italic leading-snug text-ink-2">“{truncate(mark.quote, 200)}”</p>
+        </>
+      ) : fromZotero ? (
+        <>
+          <div className="flex items-center gap-2 text-xs font-semibold text-ink">
+            <span className="h-3 w-3 rounded-sm" style={{ background: mark.color }} aria-hidden="true" />
+            Made in Zotero
+          </div>
+          {mark.note && <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-ink">{mark.note}</p>}
+          {mark.quote && <p className="text-xs italic leading-snug text-ink-2">“{truncate(mark.quote, 200)}”</p>}
+          <p className="text-xs leading-snug text-ink-3">Change or remove it in Zotero. It follows at the next sync.</p>
         </>
       ) : (
         <>
@@ -987,15 +1017,21 @@ function MarkCard({
             <Copy size={16} aria-hidden="true" />
           </button>
         )}
-        {mark.kind === 'note' && (
+        {mark.kind === 'note' && !fromZotero && (
           <button type="button" className="btn btn-outline !min-h-[34px]" onClick={onClose}>
             Done
           </button>
         )}
-        <button type="button" className="btn btn-ghost ml-auto !min-h-[34px] !px-2 text-xs" onClick={removeIt}>
-          <Trash2 size={14} aria-hidden="true" />
-          {guide ? 'Dismiss' : 'Delete'}
-        </button>
+        {fromZotero ? (
+          <button type="button" className="btn btn-outline ml-auto !min-h-[34px]" onClick={onClose}>
+            Close
+          </button>
+        ) : (
+          <button type="button" className="btn btn-ghost ml-auto !min-h-[34px] !px-2 text-xs" onClick={removeIt}>
+            <Trash2 size={14} aria-hidden="true" />
+            {guide ? 'Dismiss' : 'Delete'}
+          </button>
+        )}
       </div>
     </div>
   );

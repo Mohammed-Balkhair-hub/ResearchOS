@@ -30,6 +30,7 @@ A local-first research operating system: it maps the literature of a research di
 | **Frontier scan** | Splits the field into sub-problems, measures how settled each one is from its own literature, and lists what is solved and what is still open in each. Each gap reads as a title, a plain explanation and a level of openness, with its evidence one click away; the whole scan exports as one brief. |
 | **Study a gap, a sub-problem or the field** | A study workspace at three levels: an adaptive reading plan, an editable matrix of those papers, a tutor that explains each paper from its full text, and notes. What you have read and noted follows a paper into every study that holds it. |
 | **Reading room** | Open a paper's PDF and read it in three passes. The guide marks the passages for each pass in that pass's own colour, a tutor beside the page answers about the passage you point at, and you highlight, write with a pen and pin notes, with a mouse, a finger or an Apple Pencil. |
+| **Zotero sync** | A study becomes a collection in your Zotero library, with your notes and the PDFs you marked. What you annotate in Zotero, on any device, comes back into the reading room. |
 | **Hand-off** | One button collects the gap, the sub-field's state, the reading list, per-paper facts and your notes into a Markdown brief for any other assistant. |
 | **Ideas on demand** | Ask for ideas on a gap, a sub-problem or a study. The gap is first read for its cause and for the same problem in other disciplines; five routes then propose, and each idea is searched for in the literature, read by a tough reviewer and revised once before it is shown. |
 | **Stress-test an idea** | A hostile reviewer hunts for prior work, then lists fatal flaws, weaknesses with fixes, hard questions and the cheapest experiment that could kill the idea. It is told what the scan found next to the idea. |
@@ -154,6 +155,16 @@ Whatever the level, a study gives you:
 - **Touch and Apple Pencil.** With a pencil, the pencil uses the tool and your finger scrolls and pinches to zoom. Without one, a finger uses the tool and the hand tool scrolls. Only the pages near the screen are drawn, so a long paper stays light on a tablet.
 - **The marks go with the paper.** Like reading status and notes, the guide, your marks and the pass you have reached belong to the paper and show wherever it is opened, in any study or workspace. *Download the PDF with my marks* writes them into the file as standard annotations, so Zotero, Preview, GoodNotes or Acrobat show the same highlights, strokes and notes.
 - **No PDF yet?** The reading room fetches an open copy on the spot, or takes a file you attach.
+
+### Keeping a study in step with Zotero
+
+*Sync with Zotero*, in a study's menu, works in both directions ([`zotero.py`](backend/core/zotero.py)). It needs a key you make at zotero.org (Settings → API Keys, with library, notes and write access under Personal Library) and paste into ResearchOS Settings. The key stays on your computer and is sent only to zotero.org.
+
+- **Out.** The study becomes a collection and each paper on its plan an item in it, tagged with its section of the plan and whether you have read it. A paper your library already has, by DOI or by title, is matched and not copied. Your notes on a paper go under it as a note, and the study's synthesis goes into the collection. With *Send the PDFs* on, each PDF goes under its item with the guide's marks and yours written into it, so Zotero shows them.
+- **Back.** What you highlight, underline, write with the pen or pin as a note in Zotero on that PDF comes back and shows in the reading room, where the tutor can be asked about it. It is fetched when you sync and when you open the paper.
+- **A mark is changed where it was made.** Marks made in ResearchOS are changed in ResearchOS; marks made in Zotero are changed in Zotero. Nothing has two homes, so the two never overwrite each other.
+- **Your library stays yours.** Once an item is in Zotero its title, authors and other details are never rewritten from here, and your own tags and collections are kept. Removing a paper from a plan or deleting a study removes nothing in Zotero. A second sync only sends what changed.
+- **Storage.** PDFs use your Zotero storage (300 MB on a free account); the dialog says how much a sync will send. When storage is full the PDFs stay behind and everything else is still synced.
 
 ### Watching a gap while you work on it
 
@@ -292,6 +303,7 @@ backend/
     merge.py              several workspaces into one new one: papers once, links joined and completed
     reader.py             the reading room: where each word of a PDF sits, the three-pass guide, the tutor beside the page, annotated export
     study.py              reading plans, note drafts, context brief and notebook export
+    zotero.py             a study as a Zotero collection, notes and marked PDFs out, Zotero's annotations back
     watch.py              per-study check for new work on its gap, the findings list, the gap's status
     synthesis_agents.py   grounded chat and tutor, adversarial critique, live prior-work search
     pairing.py            one-time codes and per-device tokens for iPad access
@@ -315,6 +327,7 @@ docs/                     the download page (GitHub Pages)
 - The check on a gap can only rule out what a keyword search finds. A gap marked "still open" means nothing among the papers screened does it, not that nothing exists. Points that rest on the whole set of papers (a shared assumption, an unexplored setting) are the model's reading of that set and deserve the most scrutiny.
 - The reading room's guide reads up to the reference list, so appendices are not marked, and a very long paper is marked only in its first part. A scanned PDF can be read and drawn on but has no text to highlight or mark. The pen draws strokes of one width each; it does not vary with pressure.
 - Marks made in ResearchOS are written into the PDF only when you download it. Annotations already inside a PDF are shown as part of the page and cannot be edited.
+- Zotero sync runs when you ask for it and when you open a paper; Zotero cannot notify the app. Notes travel one way, to Zotero. Annotate the file named “PDF (ResearchOS)”: annotations on another copy of the paper in your library are not brought back. Do not use Zotero's *Import Annotations* on these PDFs, or the marks made here are copied into Zotero's own.
 - Model output is not ground truth. The app shows its evidence (quotes, queries, papers read) so that you can check it.
 
 ## Citing
