@@ -6,6 +6,10 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-24
+
+Keep a study in Zotero, in both directions.
+
 ### Added
 
 - **Sync a study with Zotero, both ways.** *Sync with Zotero* in a study's menu sends the study to
@@ -16,6 +20,14 @@ All notable changes to ResearchOS are recorded here. The format follows
   back and shows in the reading room. A mark is changed where it was made, so the two never
   overwrite each other. An item's details, your own tags and your collections in Zotero are never
   rewritten, and a second sync only sends what changed. Needs a Zotero API key, added in Settings.
+  This first version was tested against a simulated Zotero server. If something does not arrive
+  as described in your own library, please [report it](https://github.com/Mohammed-Balkhair-hub/ResearchOS/issues).
+
+### Changed
+
+- **The project page shows the app.** It now has a tour: nine features, each with its own
+  screen that can be opened at full size, and a section on what ResearchOS works with (Zotero,
+  OpenAlex, arXiv, Semantic Scholar and the AI providers).
 
 ## [0.2.4] - 2026-12-23
 
@@ -296,6 +308,7 @@ First public release.
 - **Desktop apps** for macOS and Windows, a light and dark theme, and iPad access over the local
   network with PIN pairing.
 
+[0.2.5]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.2.5
 [0.2.4]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.2.4
 [0.2.3]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.2.3
 [0.2.2]: https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases/tag/v0.2.2
