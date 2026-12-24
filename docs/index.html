@@ -8,9 +8,11 @@
 <meta property="og:title" content="ResearchOS">
 <meta property="og:description" content="Map a research field. Find what is actually open. Free, open source, runs on your computer.">
 <meta property="og:type" content="website">
-<meta property="og:image" content="https://mohammed-balkhair-hub.github.io/ResearchOS/assets/screenshot-map.png">
+<meta property="og:image" content="https://mohammed-balkhair-hub.github.io/ResearchOS/assets/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0B161E">
 <link rel="icon" href="favicon.png">
+<script>document.documentElement.className = "js";</script>
 <style>
   :root {
     --marine: #194F6B; --marine-hover: #22688C; --orange: #F09021; --orange-hover: #D97D14;
@@ -30,6 +32,8 @@
   a:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px solid var(--orange); outline-offset: 3px; border-radius: 6px; }
   img { max-width: 100%; height: auto; display: block; }  /* height:auto keeps the aspect ratio when the width shrinks */
   .wrap { max-width: var(--max); margin: 0 auto; padding: 0 24px; }
+  .wrap.wide { max-width: 1400px; }
+  section[id], .tour { scroll-margin-top: 72px; }
   h1, h2, h3 { line-height: 1.2; margin: 0; letter-spacing: -0.01em; }
   h2 { font-size: clamp(26px, 3.2vw, 34px); }
   h3 { font-size: 18px; }
@@ -125,6 +129,87 @@
   .fact strong { display: block; }
   .fact span { color: var(--ink-2); font-size: 15px; }
 
+  /* Tour: pick a feature, see its screen */
+  .tour { display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: 32px; align-items: start; }
+  .tour-tabs { display: grid; gap: 4px; position: sticky; top: 80px; }
+  .tour-tabs a { position: relative; display: grid; grid-template-columns: 30px 1fr; gap: 10px; align-items: center; padding: 10px 14px; border-radius: 12px; border: 1px solid transparent; text-decoration: none; color: var(--ink); }
+  .tour-tabs a .n { font: 600 12px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--ink-2); }
+  .tour-tabs a strong { display: block; font-size: 15px; line-height: 1.3; }
+  .tour-tabs a small { display: block; color: var(--ink-2); font-size: 13px; line-height: 1.35; }
+  .tour-tabs a:hover { background: #EAF0F4; }
+  .tour-tabs a[aria-selected="true"] { background: var(--surface); border-color: var(--line); box-shadow: 0 6px 20px rgba(16, 42, 58, 0.08); }
+  .tour-tabs a[aria-selected="true"]::before { content: ""; position: absolute; left: -1px; top: 12px; bottom: 12px; width: 3px; border-radius: 3px; background: var(--orange); }
+  .tour-tabs a[aria-selected="true"] .n { color: var(--marine); }
+  .tour-panel + .tour-panel { margin-top: 56px; }
+  .js .tour-panel + .tour-panel { margin-top: 0; }
+  .js .tour-panel[hidden] { display: none; }
+  .screen { display: block; width: 100%; padding: 0; margin: 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--surface); box-shadow: 0 18px 50px rgba(16, 42, 58, 0.14); cursor: zoom-in; font: inherit; color: inherit; text-align: left; }
+  .screen .bar { display: flex; align-items: center; gap: 7px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: #F1F5F8; }
+  .screen .bar i { width: 10px; height: 10px; border-radius: 50%; background: #CBD7E0; }
+  .screen .bar span { margin-left: auto; font-size: 12px; color: var(--ink-2); display: inline-flex; align-items: center; gap: 6px; }
+  .screen .bar svg { width: 14px; height: 14px; }
+  .screen img { width: 100%; height: auto; background: #EEF3F7; }
+  .screen.device { border: 0; padding: 14px; border-radius: 30px; background: #0E1B24; box-shadow: 0 24px 60px rgba(16, 42, 58, 0.28); max-width: 860px; margin: 0 auto; }
+  .screen.device img { border-radius: 16px; }
+  .cap { margin-top: 22px; display: grid; gap: 10px; }
+  .cap h3 { font-size: 22px; }
+  .cap p { color: var(--ink-2); max-width: 70ch; }
+  ul.points { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 10px 22px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  ul.points li { position: relative; padding-left: 26px; font-size: 15px; color: var(--ink); }
+  ul.points li::before { content: ""; position: absolute; left: 0; top: 3px; width: 17px; height: 17px; border-radius: 50%; background: #DDF1E3 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231E7A3C' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 12.5 4 4 8-9'/%3E%3C/svg%3E") center/11px no-repeat; }
+  .tour-nav { display: none; align-items: center; justify-content: space-between; gap: 12px; margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); }
+  .js .tour-nav { display: flex; }
+  .tour-nav button { min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: 600 15px/1 inherit; font-family: inherit; cursor: pointer; }
+  .tour-nav button:hover { border-color: #B9C8D4; background: #F1F5F8; }
+  .tour-nav button[data-next] { background: var(--marine); border-color: var(--marine); color: #fff; }
+  .tour-nav button[data-next]:hover { background: var(--marine-hover); }
+  .tour-nav span { font-size: 14px; color: var(--ink-2); }
+  .demo-note { margin-top: 26px; font-size: 14px; color: var(--ink-2); }
+  @media (max-width: 940px) {
+    .tour { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+    .tour-tabs { position: static; }
+    .js .tour-tabs { display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x proximity; padding: 4px 24px 10px; margin: 0 -24px; scrollbar-width: none; }
+    .js .tour-tabs::-webkit-scrollbar { display: none; }
+    .js .tour-tabs a { flex: none; scroll-snap-align: center; grid-template-columns: auto auto; gap: 8px; min-height: 44px; padding: 8px 14px; border-color: var(--line); background: var(--surface); border-radius: 999px; }
+    .js .tour-tabs a small { display: none; }
+    .js .tour-tabs a[aria-selected="true"] { background: var(--marine); border-color: var(--marine); color: #fff; box-shadow: none; }
+    .js .tour-tabs a[aria-selected="true"]::before { display: none; }
+    .js .tour-tabs a[aria-selected="true"] .n { color: #BFD6E3; }
+    .screen .bar span { display: none; }
+    .screen.device { padding: 8px; border-radius: 20px; }
+    .screen.device img { border-radius: 12px; }
+  }
+  dialog.zoom { border: 0; padding: 0; background: transparent; max-width: min(96vw, 2000px); max-height: 94vh; overflow: auto; border-radius: 12px; }
+  dialog.zoom::backdrop { background: rgba(7, 15, 21, 0.86); }
+  dialog.zoom img { display: block; width: auto; max-width: none; height: auto; cursor: zoom-out; }
+  dialog.zoom.fit img { max-width: 100%; }
+  dialog.zoom button { position: fixed; top: 14px; right: 14px; width: 44px; height: 44px; border-radius: 50%; border: 1px solid #34566B; background: #0E1B24; color: #fff; font-size: 22px; line-height: 1; cursor: pointer; }
+
+  /* Works with */
+  .zotero { display: grid; grid-template-columns: 64px 1fr; gap: 20px; align-items: start; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
+  .logo { width: 56px; height: 56px; border-radius: 14px; display: grid; place-items: center; background: #fff; border: 1px solid var(--line); flex: none; }
+  .logo i { display: block; width: 28px; height: 28px; background: var(--c, var(--ink)); -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
+  .logo svg { width: 26px; height: 26px; color: var(--marine); }
+  .zotero h3 { font-size: 20px; }
+  .zotero p { color: var(--ink-2); margin-top: 6px; max-width: 72ch; }
+  .flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 16px; }
+  .flow div { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; font-size: 15px; }
+  .flow strong { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .flow svg { width: 17px; height: 17px; color: var(--marine); flex: none; }
+  .flow span { color: var(--ink-2); }
+  .subhead { margin: 40px 0 16px; font-size: 13px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); }
+  .sources { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .source { display: grid; grid-template-columns: 56px 1fr; gap: 16px; align-items: start; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; color: inherit; text-decoration: none; }
+  a.source:hover { border-color: #B9C8D4; }
+  .source h3 { font-size: 17px; display: flex; align-items: center; gap: 6px; }
+  .source h3 svg { width: 14px; height: 14px; color: var(--ink-2); }
+  .source p { color: var(--ink-2); font-size: 15px; margin-top: 4px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+  .chips span { font-size: 14px; padding: 7px 12px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); color: var(--ink); }
+  .pair { display: grid; gap: 28px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+  .fineprint { margin-top: 28px; font-size: 13px; color: var(--ink-2); max-width: 90ch; }
+  @media (max-width: 560px) { .zotero { grid-template-columns: 1fr; } }
+
   footer { background: var(--night); color: #96B0C0; padding: 40px 0; font-size: 14px; }
   footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: center; justify-content: space-between; }
   footer a { color: #C9D8E2; }
@@ -137,8 +222,9 @@
   <div class="wrap">
     <a class="brand" href="#top"><img src="assets/icon-512.png" alt="" width="30" height="30">ResearchOS</a>
     <nav class="main" aria-label="Sections">
-      <a href="#features">Features</a>
+      <a href="#tour">Tour</a>
       <a href="#frontier">Finding gaps</a>
+      <a href="#integrations">Works with</a>
       <a href="#privacy">Privacy</a>
       <a href="https://github.com/Mohammed-Balkhair-hub/ResearchOS">GitHub</a>
       <a class="cta" href="#download">Download</a>
@@ -150,7 +236,7 @@
   <div class="hero">
     <div class="wrap">
       <h1>Map a research field. Find what is <em>actually open</em>.</h1>
-      <p class="sub">ResearchOS turns a research direction into a citation map and a comparison matrix, measures which sub-problems are still open, and then helps you master the gap you choose: a reading plan, a tutor grounded in the papers, and notes you can take anywhere. It runs on your computer.</p>
+      <p class="sub">ResearchOS turns a research direction into a citation map and a comparison matrix, measures which sub-problems are still open, and then helps you master the gap you choose: a reading plan, a reading room with a tutor beside the page, and notes that sync with Zotero. It runs on your computer.</p>
       <div class="actions">
         <a class="btn btn-primary" id="hero-download" href="#download">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
@@ -164,54 +250,156 @@
       <p class="meta" id="release-meta">Free and open source · macOS and Windows</p>
       <div class="shot">
         <div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
-        <img src="assets/screenshot-map.png" width="2200" height="1375" alt="ResearchOS showing a citation map of sixty papers on sparse autoencoders, coloured by cluster, with critiquing and extending citations highlighted.">
+        <img src="assets/tour/hero.webp" width="2000" height="1250" alt="ResearchOS showing a citation map of sixty-nine papers on sparse autoencoders, coloured by cluster, with critiquing and extending citations highlighted.">
       </div>
     </div>
   </div>
 
-  <section id="features">
+  <section id="tour">
+    <div class="wrap wide">
+      <div class="head">
+        <p class="eyebrow">Take the tour</p>
+        <h2>From one sentence to a gap you have mastered</h2>
+        <p class="lead">Nine steps, each with its own screen. Pick one to see it.</p>
+      </div>
+      <div class="tour" data-tour>
+        <div class="tour-tabs" role="tablist" aria-label="Features">
+        <a role="tab" id="tab-map" href="#tour-map" aria-controls="tour-map" aria-selected="true"><span class="n">01</span><span><strong>Citation map</strong><small>The field on one screen</small></span></a>
+        <a role="tab" id="tab-matrix" href="#tour-matrix" aria-controls="tour-matrix" aria-selected="false"><span class="n">02</span><span><strong>Comparison matrix</strong><small>Every paper, the same questions</small></span></a>
+        <a role="tab" id="tab-chat" href="#tour-chat" aria-controls="tour-chat" aria-selected="false"><span class="n">03</span><span><strong>Ask the papers</strong><small>Answers that cite their sources</small></span></a>
+        <a role="tab" id="tab-gaps" href="#tour-gaps" aria-controls="tour-gaps" aria-selected="false"><span class="n">04</span><span><strong>Open gaps</strong><small>What is still open, and checked</small></span></a>
+        <a role="tab" id="tab-ideas" href="#tour-ideas" aria-controls="tour-ideas" aria-selected="false"><span class="n">05</span><span><strong>Ideas on request</strong><small>Proposed, searched for, reviewed</small></span></a>
+        <a role="tab" id="tab-plan" href="#tour-plan" aria-controls="tour-plan" aria-selected="false"><span class="n">06</span><span><strong>Reading plan</strong><small>What to read, in what order, and why</small></span></a>
+        <a role="tab" id="tab-reader" href="#tour-reader" aria-controls="tour-reader" aria-selected="false"><span class="n">07</span><span><strong>Reading room</strong><small>Three passes, three colours</small></span></a>
+        <a role="tab" id="tab-tutor" href="#tour-tutor" aria-controls="tour-tutor" aria-selected="false"><span class="n">08</span><span><strong>Tutor, and iPad</strong><small>Ask about the page in front of you</small></span></a>
+        <a role="tab" id="tab-zotero" href="#tour-zotero" aria-controls="tour-zotero" aria-selected="false"><span class="n">09</span><span><strong>Zotero sync</strong><small>Both directions</small></span></a>
+        </div>
+        <div class="tour-stage">
+        <article class="tour-panel" role="tabpanel" id="tour-map" aria-labelledby="tab-map">
+          <button type="button" class="screen" data-zoom aria-label="Enlarge the screenshot: Citation map"><span class="bar" aria-hidden="true"><i></i><i></i><i></i><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.800-3.800M11 8v6M8 11h6"/></svg>Click to enlarge</span></span><img src="assets/tour/map.webp" width="2000" height="1250" alt="The citation map with a paper open in the inspector, showing its authors, citation counts, links, abstract and extracted facts."></button>
+          <div class="cap">
+            <h3>See the field as a map</h3>
+            <p>Type a research direction in plain words. ResearchOS finds the key papers, the papers that cite them and the foundations they share, ranks them by influence and groups them into clusters.</p>
+            <ul class="points"><li>Edges show whether a citation supports, extends or disputes, with the sentence.</li><li>Every paper opens in an inspector with its links, abstract, facts and your notes.</li><li>Export the map to GraphML or the references to BibTeX.</li></ul>
+          </div>
+        </article>
+        <article class="tour-panel" role="tabpanel" id="tour-matrix" aria-labelledby="tab-matrix">
+          <button type="button" class="screen" data-zoom aria-label="Enlarge the screenshot: Comparison matrix"><span class="bar" aria-hidden="true"><i></i><i></i><i></i><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.800-3.800M11 8v6M8 11h6"/></svg>Click to enlarge</span></span><img src="assets/tour/matrix.webp" width="2000" height="1250" loading="lazy" alt="The comparison matrix: one row per paper with columns for the problem, the method and the key contribution."></button>
+          <div class="cap">
+            <h3>Compare every paper on the same questions</h3>
+            <p>The PDFs are read into one table: problem, method, datasets, metrics, baselines, results and limitations. A row says whether it came from the full text or only the abstract.</p>
+            <ul class="points"><li>Add your own question as a column and it is answered for every paper.</li><li>Filter by cluster and search every column.</li><li>Export the table to CSV or Markdown.</li></ul>
+          </div>
+        </article>
+        <article class="tour-panel" role="tabpanel" id="tour-chat" aria-labelledby="tab-chat">
+          <button type="button" class="screen" data-zoom aria-label="Enlarge the screenshot: Ask the papers"><span class="bar" aria-hidden="true"><i></i><i></i><i></i><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.800-3.800M11 8v6M8 11h6"/></svg>Click to enlarge</span></span><img src="assets/tour/chat.webp" width="2000" height="1250" loading="lazy" alt="A chat answer with three numbered sources, each showing the paper and the passage it was taken from."></button>
+          <div class="cap">
+            <h3>Ask, and get answers that cite your papers</h3>
+            <p>Chat with the whole workspace, one cluster or a handful of papers. Answers come from your papers and from nothing else, and every claim carries a numbered source.</p>
+            <ul class="points"><li>When the sources disagree, the answer says who says what.</li><li>When the papers do not contain the answer, it says so.</li><li>Each source shows the passage the claim rests on.</li></ul>
+          </div>
+        </article>
+        <article class="tour-panel" role="tabpanel" id="tour-gaps" aria-labelledby="tab-gaps">
+          <button type="button" class="screen" data-zoom aria-label="Enlarge the screenshot: Open gaps"><span class="bar" aria-hidden="true"><i></i><i></i><i></i><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.800-3.800M11 8v6M8 11h6"/></svg>Click to enlarge</span></span><img src="assets/tour/gaps.webp" width="2000" height="1250" loading="lazy" alt="The frontier view: a sub-problem marked as growing, with two gaps. The first is expanded to show the quotation it was read from and the closest papers found."></button>
+          <div class="cap">
+            <h3>Find what is still open, and check it</h3>
+            <p>The frontier scan splits the field into sub-problems, measures how settled each one is, and reads gaps from the limitations of recent papers. Every gap is then searched for, and anything already done is ruled out.</p>
+            <ul class="points"><li>Each gap shows the sentence it was read from and the closest existing work.</li><li>A level says how open it is: open, others are close, or partly solved.</li><li>The field comes first in plain words, with the terms explained.</li></ul>
+          </div>
+        </article>
+        <article class="tour-panel" role="tabpanel" id="tour-ideas" aria-labelledby="tab-ideas">
+          <button type="button" class="screen" data-zoom aria-label="Enlarge the screenshot: Ideas on request"><span class="bar" aria-hidden="true"><i></i><i></i><i></i><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.800-3.800M11 8v6M8 11h6"/></svg>Click to enlarge</span></span><img src="assets/tour/ideas.webp" width="2000" height="1250" loading="lazy" alt="The ideas view: how the gap was read before proposing, followed by ideas, each with a label saying whether close work was found."></button>
+          <div class="cap">
+            <h3>Ask for ideas that start from why the gap exists</h3>
+            <p>Before proposing, the model reads the gap: its cause, the beliefs the field shares, and how other disciplines solve the same problem. Each idea is then searched for in the literature and read by a tough reviewer before you see it.</p>
+            <ul class="points"><li>Every idea gives its insight in one sentence, an experiment, and what would kill it.</li><li>Ideas that are already done are dropped, with the paper that did them.</li><li>Stress-test an idea of your own the same way.</li></ul>
+          </div>
+        </article>
+        <article class="tour-panel" role="tabpanel" id="tour-plan" aria-labelledby="tab-plan">
+          <button type="button" class="screen" data-zoom aria-label="Enlarge the screenshot: Reading plan"><span class="bar" aria-hidden="true"><i></i><i></i><i></i><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.800-3.800M11 8v6M8 11h6"/></svg>Click to enlarge</span></span><img src="assets/tour/plan.webp" width="2000" height="1250" loading="lazy" alt="A reading plan of seven papers in stages. Each paper has a reason for being on the plan and what to look for."></button>
+          <div class="cap">
+            <h3>Get a reading plan sized to the gap</h3>
+            <p>Study one gap, a sub-problem or the whole field. The plan is never padded: every paper is there for a stated reason, with what to look for while reading it.</p>
+            <ul class="points"><li>Stages run from foundations to the frontier.</li><li>What you have read, and your notes, follow a paper into every study.</li><li>One button copies the whole context for any other assistant.</li></ul>
+          </div>
+        </article>
+        <article class="tour-panel" role="tabpanel" id="tour-reader" aria-labelledby="tab-reader">
+          <button type="button" class="screen" data-zoom aria-label="Enlarge the screenshot: Reading room"><span class="bar" aria-hidden="true"><i></i><i></i><i></i><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.800-3.800M11 8v6M8 11h6"/></svg>Click to enlarge</span></span><img src="assets/tour/reader.webp" width="2000" height="1250" loading="lazy" alt="The reading room: a paper's first page with yellow, green and red highlights from the reading guide, a blue highlight, a pen line and a note, beside the list of marks for the third pass."></button>
+          <div class="cap">
+            <h3>Read in three passes, with the paper marked for you</h3>
+            <p>Each paper opens as its PDF, marked for the three-pass method: a skim in yellow, a read for understanding in green and a critical read in red. Every mark is a quotation found word for word in the PDF.</p>
+            <ul class="points"><li>Highlighter, pen, marker, eraser and page notes, with undo.</li><li>Questions to answer before you move to the next pass.</li><li>Download the PDF with every mark as a standard annotation.</li></ul>
+          </div>
+        </article>
+        <article class="tour-panel" role="tabpanel" id="tour-tutor" aria-labelledby="tab-tutor">
+          <button type="button" class="screen device" data-zoom aria-label="Enlarge the screenshot: Tutor, and iPad"><img src="assets/tour/ipad.webp" width="2000" height="1390" loading="lazy" alt="The reading room at iPad size: the marked page on the left and the tutor on the right, answering a question about a quoted passage with page references."></button>
+          <div class="cap">
+            <h3>Ask the tutor without leaving the page</h3>
+            <p>Select a passage and ask. The tutor has the whole paper, knows the page in front of you and cites pages you can jump to. On an iPad the pencil writes while your finger scrolls.</p>
+            <ul class="points"><li>Save an answer straight to your notes.</li><li>Pair an iPad with the app on your computer by scanning a QR code.</li><li>Works with a mouse, a finger and Apple Pencil.</li></ul>
+          </div>
+        </article>
+        <article class="tour-panel" role="tabpanel" id="tour-zotero" aria-labelledby="tab-zotero">
+          <button type="button" class="screen" data-zoom aria-label="Enlarge the screenshot: Zotero sync"><span class="bar" aria-hidden="true"><i></i><i></i><i></i><span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.800-3.800M11 8v6M8 11h6"/></svg>Click to enlarge</span></span><img src="assets/tour/zotero.webp" width="2000" height="1250" loading="lazy" alt="The Sync with Zotero dialog, listing what goes to Zotero and what comes back, with a switch for sending the PDFs."></button>
+          <div class="cap">
+            <h3>Keep the study in Zotero too</h3>
+            <p>Send a study to your Zotero library as a collection: papers as items, tags for the plan and what you have read, your notes, and the PDFs with the marks inside. What you annotate in Zotero comes back to the reading room.</p>
+            <ul class="points"><li>Papers already in your library are matched, not copied.</li><li>A mark is changed where it was made, so nothing is overwritten.</li><li>Your own tags, collections and item details are never rewritten.</li></ul>
+          </div>
+        </article>
+          <div class="tour-nav">
+            <button type="button" data-prev>Previous</button>
+            <span data-count aria-live="polite"></span>
+            <button type="button" data-next>Next</button>
+          </div>
+        </div>
+      </div>
+      <p class="demo-note">The screens show a demo workspace on sparse autoencoders. The papers and quotations in it are real; the gaps, ideas, plan and notes are sample content.</p>
+    </div>
+  </section>
+
+  <section class="alt" id="more">
     <div class="wrap">
       <div class="head">
-        <p class="eyebrow">What it does</p>
-        <h2>From one sentence to a working map of the field</h2>
-        <p class="lead">Type the direction you are exploring in plain words. ResearchOS searches OpenAlex, arXiv and Semantic Scholar, and builds the rest.</p>
+        <p class="eyebrow">Also built in</p>
+        <h2>The parts that keep a library useful</h2>
       </div>
       <div class="grid">
         <div class="card">
-          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7 7.5 10.5 16M17 8.8 13.3 16M7.5 6.2h9"/></svg></div>
-          <h3>Citation map</h3>
-          <p>The key papers, the papers that cite them, the references they share and the foundations the field keeps returning to. Ranked by influence and grouped into clusters.</p>
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20v-4h-4"/></svg></div>
+          <h3>One-click updates</h3>
+          <p>Check for new papers and only what is new gets searched, read and paid for. Clusters stay put, and a report says what changed.</p>
         </div>
         <div class="card">
-          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16M15 4v16"/></svg></div>
-          <h3>Comparison matrix</h3>
-          <p>PDFs are read into a table: problem, method, datasets, metrics, results, limitations. Add your own question as a column and it is answered for every paper.</p>
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.600-7 10-7 10 7 10 7-3.600 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <h3>A watch on your gap</h3>
+          <p>A study checks once a day for new work that touches its gap, and tells you when the gap has narrowed or been addressed.</p>
         </div>
         <div class="card">
-          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/><path d="m9 10.5 2 2 4-4"/></svg></div>
-          <h3>Citation audit</h3>
-          <p>For each citation it finds the actual sentence and classifies the stance: supporting, critiquing, extending or just mentioning. You see who disputes whom, with the quote.</p>
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.500A2.500 2.500 0 0 1 6.500 3H20v15H6.500A2.500 2.500 0 0 0 4 20.500Z"/><path d="M4 20.500A2.500 2.500 0 0 0 6.500 23H20"/><path d="m9 10.500 2 2 4-4"/></svg></div>
+          <h3>Read once, read everywhere</h3>
+          <p>A paper is stored once. Whether you have read it, your notes and your marks follow it into every study and workspace.</p>
         </div>
         <div class="card">
-          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.500 3H20v15H6.500A2.500 2.500 0 0 0 4 20.500Z"/><path d="M4 20.500A2.500 2.500 0 0 0 6.500 23H20"/><path d="M8.500 8h7M8.500 12h5"/></svg></div>
-          <h3>Study a gap</h3>
-          <p>Pick a gap, a sub-problem or the whole field and get a reading plan sized to it, never padded. Each paper opens in a reading room: the PDF marked for three reading passes, a tutor beside the page, and a highlighter and pen that work with Apple Pencil.</p>
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.500"/><circle cx="6" cy="18" r="2.500"/><circle cx="18" cy="12" r="2.500"/><path d="M8.500 6h3a4 4 0 0 1 4 4M8.500 18h3a4 4 0 0 0 4-4"/></svg></div>
+          <h3>Merge workspaces</h3>
+          <p>Join two maps into one. Duplicate papers are removed, the graphs are combined, and every scan can be run again on the result.</p>
         </div>
         <div class="card">
           <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="3" width="12" height="15" rx="2"/><path d="M16 21H6a2 2 0 0 1-2-2V8"/><path d="M11.500 8h5M11.500 12h5"/></svg></div>
           <h3>Take the context anywhere</h3>
-          <p>One button collects the gap, the state of the sub-field, the reading list, the facts from each paper and your notes into a brief you can paste into any assistant.</p>
+          <p>One button collects the gap, the state of the sub-field, the reading list, the facts from each paper and your notes into a brief for any assistant.</p>
         </div>
         <div class="card">
-          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20v-4h-4"/></svg></div>
-          <h3>One-click updates</h3>
-          <p>Check for new papers and only what is new gets searched, read and paid for. Existing clusters stay put, and a report tells you what changed and why it matters.</p>
+          <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M16.500 7.500c0-1.700-2-2.500-4.500-2.500s-4.500 1-4.500 3 2 2.800 4.500 3.500 4.500 1.500 4.500 3.500-2 3-4.500 3-4.500-.800-4.500-2.500"/></svg></div>
+          <h3>A model for each job</h3>
+          <p>Set a strong model for finding gaps and ideas and a light one for chat and extraction. Every call is logged with its cost, under a budget cap.</p>
         </div>
       </div>
     </div>
   </section>
 
-  <section class="alt" id="frontier">
+  <section id="frontier">
     <div class="wrap">
       <div>
         <div>
@@ -227,11 +415,60 @@
             <li><div><h3>Study a gap, then ask for ideas</h3><p>A staged reading plan, a matrix you can edit, a tutor chat and notes. Ideas are proposed on request, starting from why the gap exists and how other fields solve the same problem. Each one is searched for in the literature and read by a tough reviewer before you see it.</p></div></li>
           </ol>
         </div>
-        <figure class="frame">
-          <img src="assets/screenshot-paper.jpg" width="2400" height="1500" loading="lazy" alt="The paper inspector open beside the citation map, showing a paper's authors, citation counts, links and abstract.">
-          <figcaption>Every paper opens in an inspector with its links, abstract, extracted facts, notes and the citations that support or dispute it.</figcaption>
-        </figure>
       </div>
+    </div>
+  </section>
+
+  <section class="alt" id="integrations">
+    <div class="wrap">
+      <div class="head">
+        <p class="eyebrow">Works with</p>
+        <h2>Built on open scholarly data, in step with Zotero</h2>
+        <p class="lead">ResearchOS reads from three open indexes, keeps your studies in sync with your reference manager, and runs on the AI provider you choose.</p>
+      </div>
+
+      <div class="zotero">
+        <div class="logo" style="--m: url(assets/logos/zotero.svg); --c: #CC2936"><i role="img" aria-label="Zotero logo"></i></div>
+        <div>
+          <h3>Zotero, in both directions</h3>
+          <p>A study becomes a collection in your Zotero library, and what you annotate there comes back. A mark is changed where it was made, so the two never overwrite each other.</p>
+          <div class="flow">
+            <div><strong><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>Goes to Zotero</strong><span>Each paper as an item, tags for its place on the plan and whether you have read it, your notes, the study's synthesis and, if you choose, the PDFs with the marks inside.</span></div>
+            <div><strong><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>Comes back</strong><span>What you highlight, underline, write or note on those PDFs in Zotero, on any device, shows in the reading room.</span></div>
+            <div><strong><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 4.500 3.200 7.700 8 9 4.800-1.300 8-4.500 8-9V6Z"/><path d="m9 12 2 2 4-4"/></svg>Left alone</strong><span>An item's details, your own tags and your collections are never rewritten, and a second sync sends only what changed.</span></div>
+          </div>
+          <p style="font-size: 14px; margin-top: 14px">Needs a Zotero API key, added in Settings. PDFs count against your Zotero storage, so sending them is a switch.</p>
+        </div>
+      </div>
+
+      <h3 class="subhead">Where the papers come from</h3>
+      <div class="sources">
+        <a class="source" href="https://openalex.org" rel="noopener">
+          <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.700 3.100 3 7 3s7-1.300 7-3V6M5 12v6c0 1.700 3.100 3 7 3s7-1.300 7-3v-6"/></svg></div>
+          <div><h3>OpenAlex <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5h5v5M19 5l-8 8M11 7H6a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-5"/></svg></h3><p>The backbone: search, citation counts year by year, reference lists and who cites whom.</p></div>
+        </a>
+        <a class="source" href="https://arxiv.org" rel="noopener">
+          <div class="logo" style="--m: url(assets/logos/arxiv.svg); --c: #B31B1B"><i role="img" aria-label="arXiv logo"></i></div>
+          <div><h3>arXiv <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5h5v5M19 5l-8 8M11 7H6a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-5"/></svg></h3><p>The newest preprints, days to weeks before the indexes list them, and their PDFs.</p></div>
+        </a>
+        <a class="source" href="https://www.semanticscholar.org" rel="noopener">
+          <div class="logo" style="--m: url(assets/logos/semanticscholar.svg); --c: #1857B6"><i role="img" aria-label="Semantic Scholar logo"></i></div>
+          <div><h3>Semantic Scholar <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5h5v5M19 5l-8 8M11 7H6a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-5"/></svg></h3><p>Extra search results, and the sentences in which one paper cites another.</p></div>
+        </a>
+      </div>
+
+      <div class="pair">
+        <div>
+          <h3 class="subhead">Your own AI provider</h3>
+          <div class="chips"><span>Google Gemini</span><span>OpenAI</span><span>Anthropic</span><span>OpenRouter</span></div>
+        </div>
+        <div>
+          <h3 class="subhead">Your work leaves in open formats</h3>
+          <div class="chips"><span>BibTeX</span><span>GraphML</span><span>CSV</span><span>Markdown notebook</span><span>Annotated PDF</span></div>
+        </div>
+      </div>
+
+      <p class="fineprint">ResearchOS is an independent project. It is not affiliated with or endorsed by Zotero, OpenAlex, arXiv, Semantic Scholar or any AI provider, and their names and logos belong to their owners. Thank you to arXiv for use of its open access interoperability.</p>
     </div>
   </section>
 
@@ -321,6 +558,93 @@ cd frontend &amp;&amp; npm install &amp;&amp; npm run build &amp;&amp; cd ..
     <span><a href="https://github.com/Mohammed-Balkhair-hub/ResearchOS">Source</a> · <a href="https://github.com/Mohammed-Balkhair-hub/ResearchOS/releases">All releases</a> · <a href="https://github.com/Mohammed-Balkhair-hub/ResearchOS/issues">Report an issue</a></span>
   </div>
 </footer>
+
+<dialog class="zoom" id="zoom" aria-label="Screenshot, enlarged"><button type="button" aria-label="Close">&times;</button><img alt=""></dialog>
+
+<script>
+(function () {
+  var root = document.querySelector('[data-tour]');
+  if (!root) return;
+  var tabs = Array.prototype.slice.call(root.querySelectorAll('[role="tab"]'));
+  var panels = tabs.map(function (t) { return document.getElementById(t.getAttribute('aria-controls')); });
+  var prev = root.querySelector('[data-prev]'), next = root.querySelector('[data-next]'), count = root.querySelector('[data-count]');
+  var current = 0;
+
+  function name(i) { return tabs[i].querySelector('strong').textContent; }
+  function warm(i) {  // fetch a neighbour's screen before it is asked for
+    var img = panels[i] && panels[i].querySelector('img');
+    if (img && !img.complete) { var pre = new Image(); pre.src = img.currentSrc || img.src; }
+  }
+  function select(i, opts) {
+    opts = opts || {};
+    current = (i + tabs.length) % tabs.length;
+    tabs.forEach(function (t, k) {
+      t.setAttribute('aria-selected', k === current ? 'true' : 'false');
+      t.tabIndex = k === current ? 0 : -1;
+      panels[k].hidden = k !== current;
+    });
+    var img = panels[current].querySelector('img');
+    if (img) img.loading = 'eager';
+    count.textContent = (current + 1) + ' of ' + tabs.length;
+    prev.disabled = false;
+    next.textContent = 'Next: ' + name((current + 1) % tabs.length);
+    prev.setAttribute('aria-label', 'Previous: ' + name((current - 1 + tabs.length) % tabs.length));
+    if (opts.focus) tabs[current].focus({ preventScroll: true });
+    if (opts.record && history.replaceState) history.replaceState(null, '', '#' + panels[current].id);
+    var strip = tabs[current].parentNode;
+    if (strip.scrollWidth > strip.clientWidth) {  // the tabs are a strip on small screens: keep the chosen one in view
+      strip.scrollTo({ left: tabs[current].offsetLeft - (strip.clientWidth - tabs[current].offsetWidth) / 2, behavior: opts.instant ? 'auto' : 'smooth' });
+    }
+    warm((current + 1) % tabs.length);
+  }
+
+  tabs.forEach(function (t, i) {
+    t.addEventListener('click', function (e) { e.preventDefault(); select(i, { record: true }); });
+    t.addEventListener('mouseenter', function () { warm(i); });
+    t.addEventListener('keydown', function (e) {
+      var to = { ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (to === undefined) { if (e.key === ' ') { e.preventDefault(); select(i, { record: true }); } return; }
+      e.preventDefault();
+      select(to, { focus: true, record: true });
+    });
+  });
+  prev.addEventListener('click', function () { select(current - 1, { record: true }); });
+  next.addEventListener('click', function () { select(current + 1, { record: true }); });
+
+  function fromHash() {
+    var id = location.hash.slice(1);
+    for (var i = 0; i < panels.length; i++) if (panels[i].id === id) return i;
+    return -1;
+  }
+  var start = fromHash();
+  select(start < 0 ? 0 : start, { instant: true });
+  if (start >= 0) {  // a link to one step: show the tour, and again once the page above it has its final height
+    var jump = function () { root.scrollIntoView({ behavior: 'instant', block: 'start' }); };
+    jump();
+    window.addEventListener('load', jump);
+  }
+  window.addEventListener('hashchange', function () { var i = fromHash(); if (i >= 0) { select(i); root.scrollIntoView(); } });
+
+  // Click a screen to see it at full size.
+  var dialog = document.getElementById('zoom');
+  var big = dialog.querySelector('img');
+  if (typeof dialog.showModal === 'function') {
+    Array.prototype.forEach.call(root.querySelectorAll('[data-zoom]'), function (button) {
+      button.addEventListener('click', function () {
+        var img = button.querySelector('img');
+        big.src = img.currentSrc || img.src;
+        big.alt = img.alt;
+        big.width = img.naturalWidth / 2 || 1000;  // the screens are captured at twice their size
+        dialog.classList.add('fit');
+        dialog.showModal();
+      });
+    });
+    dialog.addEventListener('click', function () { dialog.close(); });
+  } else {
+    Array.prototype.forEach.call(root.querySelectorAll('[data-zoom]'), function (button) { button.style.cursor = 'default'; });
+  }
+})();
+</script>
 
 <script>
 (function () {

@@ -15,7 +15,14 @@ A local-first research operating system: it maps the literature of a research di
 
 [**Download**](https://mohammed-balkhair-hub.github.io/ResearchOS/) · [Features](#features) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Contributing](CONTRIBUTING.md)
 
-<img src="docs/assets/screenshot-map.png" alt="A citation map of sixty papers on sparse autoencoders, coloured by cluster, with critiquing and extending citations highlighted" width="900">
+<img src="docs/assets/tour/hero.webp" alt="A citation map of sixty-nine papers on sparse autoencoders, coloured by cluster, with critiquing and extending citations highlighted" width="900">
+
+<p>
+<img src="docs/assets/tour/gaps.webp" alt="The frontier view: a sub-problem with its open gaps, each with the quotation it was read from and the closest existing work" width="445">
+<img src="docs/assets/tour/reader.webp" alt="The reading room: a PDF marked in three colours for three reading passes, with a highlighter, a pen and notes" width="445">
+</p>
+
+[**Take the tour: nine features, each with its screen**](https://mohammed-balkhair-hub.github.io/ResearchOS/#tour)
 
 </div>
 
