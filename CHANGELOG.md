@@ -27,6 +27,18 @@ All notable changes to ResearchOS are recorded here. The format follows
   word of the first query, often a method word that every field shares, so its size was counted
   across all of science. It is now counted inside any of the words the reading names for the field.
 
+- **The gap analysis stays inside the topic.** The frontier scan split the whole map into
+  sub-problems, and most of a map is what the topic's papers cite. A map of twenty on-topic papers
+  and a hundred background ones gave sub-problems from the neighbouring fields. The scan is now
+  told how the direction was read and which papers were judged on topic. A sub-problem must be
+  about every part and built from on-topic papers; one made only of background papers is left out,
+  and the log names it. Each sub-problem is sized inside the topic (its own words, in papers that
+  name every part) where it was sized inside the whole field, and its papers are kept to those
+  that name every part. For a map that already has a reading, *Scan again* is enough.
+- **A stricter judge.** A paper counts for a part only in the sense the reading gives it, and a
+  paper that matches something listed as left out fails the part. On topic now starts at 6 of 10.
+  Words learned from the papers found widen the search and no longer decide what belongs.
+
 These apply to maps built from now on, with an AI key. A build makes one more workhorse call and
 judges up to 300 abstracts on the lite tier, where it judged 84.
 

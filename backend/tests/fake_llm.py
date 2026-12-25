@@ -25,6 +25,7 @@ class FakeLLM(LLMClient):
         self.prompts: dict[str, str] = {}  # purpose → the last prompt sent for it
         self.scope_answer: dict | None = None  # a test's own reading of the direction, in place of the built-in one
         self.more_terms: list[dict] = []  # what the model says the papers found call each part
+        self.judge_knows: dict[int, list[str]] = {}  # part number → words a real judge would recognise it by without being told
 
     def ready(self) -> bool:
         return True
@@ -96,7 +97,7 @@ class FakeLLM(LLMClient):
                      for m in re.finditer(r"^Part (\d+) \((required|optional)\): .*?\. Also called: (.*)$", prompt, flags=re.M)]
             items = []
             for m in re.finditer(r"^\[(\d+)\] (.*?)(?=^\[\d+\] |\Z)", prompt, flags=re.M | re.S):
-                about = [i + 1 for i, (_, terms) in enumerate(parts) if scope.mentions(m.group(2), terms)]
+                about = [i + 1 for i, (_, terms) in enumerate(parts) if scope.mentions(m.group(2), terms + self.judge_knows.get(i + 1, []))]
                 whole = all((i + 1) in about for i, (needed, _) in enumerate(parts) if needed)
                 items.append({"n": int(m.group(1)), "score": 9 if whole else 4, "reason": "synthetic verdict", "parts": about})
             return {"items": items}

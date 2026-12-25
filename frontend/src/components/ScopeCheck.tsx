@@ -72,6 +72,7 @@ export default function ScopeCheck({ workspace }: { workspace: Workspace }) {
                     {p.restored && <span className="ml-1.5 font-normal text-accent-hover">put back</span>}
                   </p>
                   <p className="text-ink-2">Searched as: {p.terms.join(', ')}</p>
+                  {(p.learned?.length ?? 0) > 0 && <p className="text-ink-3">Also searched, from the papers found: {p.learned!.join(', ')}</p>}
                 </li>
               ))}
             </ol>

@@ -350,6 +350,7 @@ class FakeSources:
         self.search_calls = 0
         self.queries_seen: list[str] = []
         self.all_of_seen: list[list[list[str]]] = []
+        self.counts_seen: list[tuple] = []
         self.arxiv_enabled = False
         self.corpus: dict[str, PaperRecord] = {}
         for group, topic in enumerate(("sparse autoencoders interpretability", "circuit discovery attribution")):
@@ -408,11 +409,14 @@ class FakeSources:
     async def arxiv_all_of(self, groups, max_results=60, newest_first=False):
         return self._all_of(groups)[:max_results] if self.arxiv_enabled else []
 
-    async def oa_year_counts(self, query, any_of=None):
-        hits = self._match(query, False)
+    async def oa_year_counts(self, query, any_of=None, groups=None):
+        self.counts_seen.append((query, groups))
+        hits = self._match(query, False) if query.strip() else list(self.corpus.values())
         if any_of:
             words = [w for w in query_builder.tokenize(query) if w not in any_of]
             hits = [r for r in self._match(" ".join(words), False) if scope.mentions(f"{r.title} {r.abstract}", list(any_of))]
+        if groups:
+            hits = [r for r in hits if all(scope.mentions(f"{r.title} {r.abstract}", g) for g in groups)]
         by_year: dict[int, int] = {}
         for r in hits:
             by_year[r.year] = by_year.get(r.year, 0) + 1
@@ -1885,7 +1889,7 @@ def test_frontier_never_picks_a_saturated_or_unmeasurable_subproblem_over_a_youn
             return super()._answer(schema, prompt, purpose)
 
     class Measured(FakeSources):
-        async def oa_year_counts(self, query):
+        async def oa_year_counts(self, query, any_of=None, groups=None):
             if "circuit" in query:  # huge, flat, old
                 return 60000, {y: 4000 for y in range(2012, 2027)}
             if "zzqx" in query:  # the model's wording matches nothing
@@ -2015,6 +2019,7 @@ def test_a_search_keeps_every_part_of_the_direction_and_judges_each_paper_agains
     }
     # What the papers found call the part the code put back.
     llm.more_terms = [{"n": 3, "terms": ["grains", "invented term nobody uses"]}]
+    llm.judge_knows = {3: ["grain"]}  # a judge that knows the field recognises the part under its other name
     wid = db.create_workspace("alloys", "Generative Nano-Structural Alloy Modeling", "", {"max_seeds": 10, "max_nodes": 40})
     ctx, _ = _ctx(db, llm, sources, wid, "build")
     asyncio.run(pipeline.run_build(ctx, {"skip_audit": True}))
@@ -2024,7 +2029,8 @@ def test_a_search_keeps_every_part_of_the_direction_and_judges_each_paper_agains
     assert reading["restored"] == ["structural"] and any("left out “structural”" in w for w in check["warnings"])
     assert all("structural" in q for q in ws["queries"])
     # The second round searched with a word learned from the papers, and only with one they really use.
-    assert reading["parts"][2]["terms"] == ["structural", "grains"]
+    # It is kept apart from the reading's own terms: it widens the search and does not decide what belongs.
+    assert reading["parts"][2]["terms"] == ["structural"] and reading["parts"][2]["learned"] == ["grains"]
     assert len(check["rounds"]) == 2 and check["rounds"][1]["new_terms"] == ["grains"] and check["rounds"][1]["on_topic"] == 6
 
     papers = {p["openalex_id"]: p for p in db.workspace_papers(wid)}
@@ -2084,7 +2090,81 @@ def test_the_combined_search_and_the_field_count_are_sent_as_the_engines_expect(
     # A sub-problem's size: its own words, inside any of the field's words. The field word it was given is not required twice.
     assert asyncio.run(sources.oa_year_counts("grain-growth generative adversarial alloy", ["alloy", "metallic"])) == (7, {2025: 7})
     assert sent[1]["filter"] == "title_and_abstract.search:(grain-growth AND generative AND adversarial) AND (alloy OR metallic)"
+    # Its size inside a topic: its own words, in papers that name every part. With no words of its own, the topic's size.
+    asyncio.run(sources.oa_year_counts("precipitates", groups=groups))
+    assert sent[2]["filter"] == 'title_and_abstract.search:(precipitates) AND ("generative model" OR gan) AND ("grain boundary" OR microstructure)'
+    asyncio.run(sources.oa_year_counts("", groups=groups))
+    assert sent[3]["filter"] == 'title_and_abstract.search:("generative model" OR gan) AND ("grain boundary" OR microstructure)'
     asyncio.run(sources.aclose())
+
+
+def test_the_frontier_scan_works_inside_the_topic_and_leaves_neighbouring_fields_out(db):
+    config.reset_cache()
+    config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
+
+    class Planner(FakeLLM):
+        """Proposes two lines of work inside the topic and one made only of what the topic's papers cite."""
+
+        def _answer(self, schema, prompt, purpose):
+            if schema != "LLMSubproblems":
+                return super()._answer(schema, prompt, purpose)
+            on = [int(n) for n in re.findall(r"^\[(\d+)\] .* — ON TOPIC — ", prompt, flags=re.M)]
+            back = [int(n) for n in re.findall(r"^\[(\d+)\] .* — background — ", prompt, flags=re.M)]
+            return {"subproblems": [
+                {"name": "Precipitate Structure Generation", "definition": "Generating precipitate structures.", "core_query": "precipitates generative alloy",
+                 "alt_queries": ["precipitates diffusion model alloy"], "paper_ns": back[:1] + on[:9]},
+                {"name": "Grain Boundary Sampling", "definition": "Sampling grain boundaries.", "core_query": "grain boundaries alloy", "alt_queries": [], "paper_ns": on[9:]},
+                {"name": "Phase-Field Solidification", "definition": "Simulating solidification.", "core_query": "phase-field solidification alloy", "alt_queries": [], "paper_ns": back},
+            ]}
+
+    llm, sources = Planner(db), FakeSources()
+    _alloy_corpus(sources)
+    on_topic = [f"W{n}" for n in [*range(1, 13), *range(21, 27)]]
+    for n in range(91, 97):  # what the topic's papers build on: a neighbouring field, well represented in the map
+        sources.corpus[f"W{n}"] = PaperRecord(title=f"Phase-field simulation of alloy solidification, study {n} with a long title", abstract="A phase-field model of dendrite growth.",
+                                             year=2015, pub_date="2015-01-01", openalex_id=f"W{n}", doi=f"10.1/b{n}", citation_count=3000, source="openalex")
+    for oa in on_topic:
+        sources.corpus[oa].refs = [*sources.corpus[oa].refs, *(f"W{n}" for n in range(91, 97))]
+    for n in range(101, 105):  # shares the first sub-problem's words and two of the topic's three parts
+        sources.corpus[f"W{n}"] = PaperRecord(title=f"Generative model for alloy compositions that avoid precipitates, study {n} with a long title", abstract="Composition design.",
+                                             year=2025, pub_date="2025-01-01", openalex_id=f"W{n}", doi=f"10.1/c{n}", citation_count=40, source="openalex")
+    llm.scope_answer = {
+        "reading": "Generative models of the microstructure of alloys.", "ambiguity": "", "field_words": ["alloy"], "out_of_scope": ["alloy composition design"], "angles": [],
+        "parts": [{"name": "generative models", "words": ["generative"], "terms": ["generative", "diffusion model"], "required": True},
+                  {"name": "microstructure", "words": ["nano-structural"], "terms": ["structural", "grain"], "required": True},
+                  {"name": "alloys", "words": ["alloy"], "terms": ["alloy"], "required": True}],
+    }
+    wid = db.create_workspace("alloys", "Generative Nano-Structural Alloy Modeling", "", {"max_seeds": 10, "max_nodes": 40})
+    ctx, _ = _ctx(db, llm, sources, wid, "build")
+    asyncio.run(pipeline.run_build(ctx, {"skip_audit": True}))
+    papers = {p["id"]: p for p in db.workspace_papers(wid)}
+    core = frontier.on_topic_ids(db, wid)
+    assert {papers[i]["openalex_id"] for i in core} == set(on_topic)
+    assert sum(p["openalex_id"] in {f"W{n}" for n in range(91, 97)} for p in papers.values()) == 6  # the background is in the map
+
+    # ── the sub-problems ──
+    ctx, _ = _ctx(db, llm, sources, wid, "gaps")
+    subs = asyncio.run(frontier.decompose(ctx))
+    prompt = llm.prompts["frontier_decompose"]
+    assert "How the direction is read: Generative models of the microstructure of alloys." in prompt and "Not part of it: alloy composition design." in prompt
+    assert "18 papers of the map were judged to be about every part and are marked ON TOPIC" in prompt
+    first_background = prompt.index(" — background — ")
+    assert prompt.count(" — ON TOPIC — ") == 18 and prompt.rindex(" — ON TOPIC — ") < first_background  # the topic's papers lead the list
+    # The line of work made only of background papers is a neighbouring field, and is not a sub-problem of this topic.
+    assert [s["name"] for s in subs] == ["Precipitate Structure Generation", "Grain Boundary Sampling"]
+    assert any("Left out 1 proposed sub-problem with no on-topic paper" in e["message"] and "Phase-Field Solidification" in e["message"] for e in db.events(wid))
+    assert subs[0]["map_paper_ids"][0] in core and subs[0]["map_paper_ids"][-1] not in core  # its own papers first, the background after
+
+    # ── one sub-problem: sized and searched inside the topic ──
+    pool = asyncio.run(frontier.deep_dive(ctx, subs[0]))
+    query, groups = sources.counts_seen[-1]
+    assert query == "precipitates"  # its own word: "generative" and "alloy" are the topic, which the groups already require
+    assert groups == [["generative", "diffusion model"], ["structural", "grain"], ["alloy"]]
+    assert subs[0]["total_papers"] == 18  # not the four composition papers, which use the same words
+    titles = [rec.title for _, rec in pool]
+    assert not any("compositions" in t or "Phase-field" in t for t in titles) and subs[0]["off_field"] >= 4
+    assert scope.own_words(llm.scope_answer, "grain boundaries alloy") == ["boundaries"]
+    assert scope.parts_named(llm.scope_answer, "Generative model for alloy compositions") == 2
 
 
 def test_request_wording_is_removed_but_subject_terms_are_kept():

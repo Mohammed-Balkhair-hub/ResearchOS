@@ -193,20 +193,29 @@ class Sources:
             params["filter"] = ",".join(filters)
         return self._oa_records(await self._oa(params))
 
-    async def oa_year_counts(self, query: str, any_of: list[str] | None = None) -> tuple[int, dict[int, int]]:
+    async def oa_year_counts(self, query: str, any_of: list[str] | None = None, groups: list[list[str]] | None = None) -> tuple[int, dict[int, int]]:
         """Size of the literature whose title or abstract contains every word of `query`, and how it
         is spread over publication years. One call; this is the raw material for maturity estimates.
 
         `any_of` are the words of a field ("protein", "peptide", "enzyme"): the paper must also
         use one of them, whichever. A field goes by several words, and requiring a single one of them
-        undercounts as surely as requiring none counts every field at once."""
+        undercounts as surely as requiring none counts every field at once.
+
+        `groups` are the parts of a topic, each a list of alternative terms: the paper must also use a
+        term from every group. That is the size of a line of work inside the topic, where `any_of` gives
+        its size inside the whole field. With `groups`, `query` may be empty: the size of the topic itself."""
         tokens = [w for w in query_builder.tokenize(query) if w not in _QUERY_STOP]
         field_words = [a for a in (any_of or []) if a]
         if field_words:
             tokens = [w for w in tokens if w not in field_words and w.rstrip("s") not in field_words]
-        if not tokens:
+        clauses = [f"({' AND '.join(tokens)})"] if tokens and (field_words or groups) else []
+        if field_words:
+            clauses.append(f"({' OR '.join(field_words)})")
+        if groups:
+            clauses.append(scope_reading.boolean([g[:10] for g in groups]))
+        if not tokens and not groups:
             return 0, {}
-        words = " ".join(tokens) if not field_words else f"({' AND '.join(tokens)}) AND ({' OR '.join(field_words)})"
+        words = " AND ".join(c for c in clauses if c) if clauses else " ".join(tokens)
         payload = await self._oa({"filter": f"title_and_abstract.search:{words}", "group_by": "publication_year"})
         by_year: dict[int, int] = {}
         for group in payload.get("group_by") or []:
@@ -601,7 +610,7 @@ def _classify(cand: Candidate, scope: dict) -> None:
         cand.tier = "adjacent" if relevance >= 0.3 else "off"
         cand.relevance = min(relevance, 0.5)
     else:
-        cand.tier = "core" if relevance >= 0.5 else "off"
+        cand.tier = "core" if relevance >= 0.6 else "off"  # 6 is where the judge's scale says "about every part"
 
 
 async def _triage(ctx: RunContext, direction: str, candidates: list[Candidate], scope: dict | None = None) -> None:
@@ -618,8 +627,10 @@ async def _triage(ctx: RunContext, direction: str, candidates: list[Candidate], 
             f"How it is read: {scope.get('reading', '')}\n{scope_reading.part_lines(scope)}\n"
             + (f"Not part of it: {'; '.join(scope['out_of_scope'])}\n" if scope.get("out_of_scope") else "")
             + "\nFor every paper below give:\n"
-            "- parts: the numbers of the parts the paper is really about. A part counts when it is a subject of the work. It "
-            "does not count when its words only appear in passing, or when the paper is about a neighbouring idea.\n"
+            "- parts: the numbers of the parts the paper is really about. A part counts when it is a subject of the work, in "
+            "the sense the reading gives it. It does not count when its words only appear in passing, when the paper is about "
+            "a broader or neighbouring idea that shares the word, or when the paper is one of the topics listed as not part "
+            "of it: for such a paper, leave out the part it fails. When in doubt about a part, leave it out.\n"
             "- score, 0-10, for how useful the paper is to someone mapping this direction: 9-10 about every required part and "
             "squarely this topic; 6-8 about every required part, less central; at most 5 when a required part is missing, "
             "however good or famous the paper is; 0-2 unrelated.\n"
@@ -674,7 +685,7 @@ async def _more_terms(ctx: RunContext, scope: dict, core: list[Candidate]) -> di
         result = await ctx.llm.structured(
             "lite", scope_reading.LLMMoreTerms,
             f"A literature search on this topic: {scope.get('reading', '')}\n\nIts parts, and the terms searched so far:\n"
-            + "\n".join(f"Part {i + 1}: {p['name']}. Searched: {'; '.join(p['terms'])}" for i, p in enumerate(parts))
+            + "\n".join(f"Part {i + 1}: {p['name']}. Searched: {'; '.join(p['terms'] + (p.get('learned') or []))}" for i, p in enumerate(parts))
             + f"\n\nTitles of the papers found so far that are on topic:\n{titles}\n\n"
             "For each part, list up to 5 further terms that these titles use for it and that are not searched yet: another "
             "name for the same thing, a narrower kind of it, an abbreviation. One to three words each, copied from the "
@@ -693,7 +704,7 @@ async def _more_terms(ctx: RunContext, scope: dict, core: list[Candidate]) -> di
         fresh: list[str] = []
         for term in item.terms:
             term = scope_reading._clean(term)
-            if not term or len(term) < 3 or len(term.split()) > 4 or scope_reading.mentions(term, part["terms"] + fresh):
+            if not term or len(term) < 3 or len(term.split()) > 4 or scope_reading.mentions(term, part["terms"] + (part.get("learned") or []) + fresh):
                 continue
             if sum(1 for t in texts if scope_reading.mentions(t, [term])) >= 2:
                 fresh.append(term)
@@ -917,7 +928,8 @@ async def discover(ctx: RunContext, direction: str, queries: list[str], *, year_
         req_index = [i for i, p in enumerate(scope["parts"]) if p.get("required")]
         before = set(pool)
         for part_no, terms in learned.items():
-            scope["parts"][part_no]["terms"] = scope["parts"][part_no]["terms"] + terms
+            # Kept apart from the reading's own terms: these widen the search, they do not decide what belongs.
+            scope["parts"][part_no]["learned"] = (scope["parts"][part_no].get("learned") or []) + terms
             if part_no in req_index:
                 # Papers that use one of the new words for this part, and a known word for every other part.
                 delta = [terms if i == part_no else g for i, g in zip(req_index, base_groups)]

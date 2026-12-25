@@ -105,6 +105,8 @@ export interface CustomColumn {
 export interface ScopePart {
   name: string;
   terms: string[];
+  /** Words taken from the papers found. They widened the search; they do not decide what belongs. */
+  learned?: string[];
   required: boolean;
   /** True when the model's reading had dropped this word and the app put it back. */
   restored?: boolean;

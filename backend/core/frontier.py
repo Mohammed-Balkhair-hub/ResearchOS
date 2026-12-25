@@ -36,6 +36,7 @@ import re
 from datetime import date, timedelta
 
 from . import config, frontier_view, graph_auditor, pdf_extractor, query_builder
+from . import scope as scope_reading
 from .db import Database, new_id, now_iso
 from .discovery import SourceUnavailable
 from .llm_client import BudgetExceeded, LLMError
@@ -158,6 +159,33 @@ def _from_reading(db: Database, wid: str) -> bool:
     return bool((cfg.get("scope") or {}).get("field_words")) and not cfg.get("anchors")
 
 
+def topic_of(ctx: RunContext) -> dict | None:
+    """The reading of the workspace's direction (scope.py), when it has one with required parts.
+
+    Without it the scan can only tie a sub-problem to the field's word. With it the scan works inside
+    the topic: sub-problems are lines of work about every part, and each is sized and searched there."""
+    if "topic" not in ctx.notes:
+        cfg = (ctx.db.get_workspace(ctx.wid) or {}).get("config") or {}
+        reading = cfg.get("scope") or {}
+        # Maps built before learned words were kept apart have them among a part's terms. Take them out
+        # again: they widened the search, and here the terms decide what belongs.
+        later = {t for r in (cfg.get("search_check") or {}).get("rounds") or [] for t in r.get("new_terms") or []}
+        for part in reading.get("parts") or []:
+            if later and "learned" not in part and any(t in later for t in part.get("terms") or []):
+                part["learned"] = [t for t in part["terms"] if t in later]
+                part["terms"] = [t for t in part["terms"] if t not in later] or part["terms"]
+        ctx.notes["topic"] = reading if scope_reading.required(reading) and not cfg.get("anchors") else None
+    return ctx.notes["topic"]
+
+
+def on_topic_ids(db: Database, wid: str) -> set[str]:
+    """Papers of the map that were judged to be about every part of the direction. The papers they
+    cite, and the papers marked adjacent, are in the map as context and are not among them."""
+    return {p["id"] for p in db.workspace_papers(wid)
+            if p["relevance"] is not None and p["relevance"] >= 0.5 and not (p["added_reason"] or "").startswith("adjacent")
+            and (p["role"] in ("seed", "manual") or (p["added_reason"] or "").startswith(("on topic", "cites")))}
+
+
 def nearest_anchors(anchors: list[str], texts: list[str]) -> list[str]:
     """`anchors` with the one these texts use most first. With one anchor nothing changes; in a merged
     workspace it decides which field's word a query is tied to when it names none."""
@@ -195,21 +223,44 @@ async def decompose(ctx: RunContext) -> list[dict]:
     db, wid = ctx.db, ctx.wid
     ws = db.get_workspace(wid) or {}
     anchors = field_anchors(ctx)
-    digest, chosen = _digest(ctx, limit=60)
+    topic = topic_of(ctx)
+    core = on_topic_ids(db, wid) if topic else set()
+    if topic and len(core) < 3:
+        topic, core = None, set()  # too few judged papers to build on: fall back to the whole map
+    digest, chosen = _digest(ctx, limit=60, on_topic=core if topic else None)
     if len(chosen) < 8:
         raise LLMError("The map needs at least a handful of papers before it can be decomposed. Build the map first.")
+    fewest = 3 if topic else MAX_SUBPROBLEMS - 2
+    inside = ""
+    if topic:
+        parts = "; ".join(f"({i + 1}) {p['name']}" for i, p in enumerate(scope_reading.required(topic)))
+        inside = (
+            f"How the direction is read: {topic.get('reading', '')}\n"
+            f"A paper belongs to it only when it is about every one of: {parts}.\n"
+            + (f"Not part of it: {'; '.join(topic['out_of_scope'])}.\n" if topic.get("out_of_scope") else "")
+            + f"{len(core)} papers of the map were judged to be about every part and are marked ON TOPIC. The others are background: "
+            "what the on-topic papers cite and build on. Most of the map is background, and background papers belong to "
+            "neighbouring fields.\n\n"
+        )
     result = await ctx.llm.structured(
         "reasoning", LLMSubproblems,
-        f"Research direction: {ws.get('query', '')}\n\n"
+        f"Research direction: {ws.get('query', '')}\n\n{inside}"
         f"Clusters found in the citation graph:\n{_map_overview(db, wid, db.workspace_papers(wid)) or '(not clustered)'}\n\n"
         f"Papers in the map (numbered):\n{digest}\n\n"
-        f"Break this field into {MAX_SUBPROBLEMS - 2}-{MAX_SUBPROBLEMS} distinct technical sub-problems that researchers actually "
+        f"Break this {'topic' if topic else 'field'} into {fewest}-{MAX_SUBPROBLEMS} distinct technical sub-problems that researchers actually "
         "work on as separate lines of work (for example, for 3D Gaussian splatting: sparse-view reconstruction, "
         "compression, dynamic scenes, anti-aliasing, relighting). Rules:\n"
         "- A sub-problem is a problem, not a method family and not a venue or an application sector.\n"
         "- Make them non-overlapping and at the same level of granularity; include young lines of work even if only "
         "one or two papers in the map belong to them.\n"
-        "- core_query must be the words such papers really use (it is matched literally against titles and "
+        + ("- Every sub-problem is a line of work INSIDE the topic as it is read above: its papers are about every part. A "
+           "neighbouring field is not a sub-problem of this topic, however many background papers the map holds from it, and "
+           "neither is anything listed as not part of it. If the background papers suggest a line of work that no ON TOPIC "
+           "paper belongs to, leave it out.\n"
+           "- Build each sub-problem from the ON TOPIC papers and list those first in paper_ns. A background paper may be listed "
+           "with it when the sub-problem's papers build directly on it.\n"
+           "- Fewer sub-problems that are all inside the topic are better than the full number padded with neighbours.\n" if topic else "")
+        + "- core_query must be the words such papers really use (it is matched literally against titles and "
         "abstracts), so prefer the established term over a paraphrase and do not add generic words.\n"
         + (f"- core_query and alt_queries must each contain a word that ties them to THIS field ({' or '.join(anchors)}): "
            "'metric scale' or 'domain adaptation' alone would be measured across all of science.\n" if anchors else "")
@@ -219,19 +270,27 @@ async def decompose(ctx: RunContext) -> list[dict]:
     )
     subs: list[dict] = []
     seen: set[str] = set()
+    outside: list[str] = []
     for item in result.subproblems[:MAX_SUBPROBLEMS]:
         own = [chosen[n - 1] for n in item.paper_ns if 1 <= n <= len(chosen)]
+        if topic and not any(p["id"] in core for p in own):
+            outside.append(item.name.strip())  # built only from what the topic's papers cite: a neighbour
+            continue
         # A query that names no field is tied to the field its own papers belong to.
         mine = nearest_anchors(anchors, [f"{p['title']} {p['abstract'] or ''}" for p in own])
-        core = _anchored(item.core_query, mine)
-        if not core or core in seen:
+        query = _anchored(item.core_query, mine)
+        if not query or query in seen:
             continue
-        seen.add(core)
+        seen.add(query)
+        own.sort(key=lambda p: p["id"] not in core)
         subs.append({
-            "id": new_id("s"), "name": item.name.strip(), "definition": item.definition.strip(), "core_query": core,
+            "id": new_id("s"), "name": item.name.strip(), "definition": item.definition.strip(), "core_query": query,
             "alt_queries": [_anchored(q, mine, limit=6) for q in item.alt_queries if q.strip()][:2],
             "map_paper_ids": [p["id"] for p in own],
         })
+    if outside:
+        ctx.log(f"Left out {len(outside)} proposed sub-problem{'s' if len(outside) != 1 else ''} with no on-topic paper, as neighbouring fields: "
+                + "; ".join(outside) + ".")
     if len(subs) < 2:
         raise LLMError("The model could not split this field into sub-problems. Try again or use a stronger reasoning model.")
     return subs
@@ -252,10 +311,17 @@ async def deep_dive(ctx: RunContext, sub: dict) -> list[tuple[str, PaperRecord]]
     core, alts = sub["core_query"], sub["alt_queries"]
     recent_from = (date.today() - timedelta(days=540)).isoformat()
     budget_ok = bool(config.load_settings().openalex_api_key) or src.oa_remaining_usd is None or src.oa_remaining_usd > 0.02
-    # Where the direction was read into parts, the field goes by several words; count within any of them.
+    # Where the direction was read into parts, a sub-problem is sized inside the topic: its own words,
+    # in papers that name every part. Sized inside the field alone, "borehole modelling" is all of
+    # engineering geology, whatever the topic asked for.
+    topic = topic_of(ctx)
     field = field_anchors(ctx) if _from_reading(db, ctx.wid) else []
     any_of = field if len(field) > 1 else None
-    count = (lambda q: src.oa_year_counts(q, any_of)) if any_of else src.oa_year_counts
+    if topic:
+        topic_groups = scope_reading.groups(topic, 10, learned=False)
+        count = lambda q: src.oa_year_counts(" ".join(scope_reading.own_words(topic, q)[:4]), groups=topic_groups)  # noqa: E731
+    else:
+        count = (lambda q: src.oa_year_counts(q, any_of)) if any_of else src.oa_year_counts
     tasks = [count(core), src.oa_search(core, 25), src.arxiv_search(core, 20)]
     if budget_ok:
         tasks.append(src.oa_search(core, 25, from_date=recent_from))  # what the last 18 months added
@@ -304,13 +370,29 @@ async def deep_dive(ctx: RunContext, sub: dict) -> list[tuple[str, PaperRecord]]
         reverse=True,
     )
     ranked = [item for item, score in scored if score >= 0.2] or [item for item, _ in scored]
-    # A keyword search for the sub-problem also returns its namesakes in other fields. They do not belong here.
-    in_field = [item for item in ranked if item[0] in own or _field_hit(item[1], anchors) > 0]
-    if len(in_field) >= 6:
-        sub["off_field"] = len(ranked) - len(in_field)
-        ranked = in_field
+    inside_topic = 0
+    if topic:
+        # Inside the topic: judged on topic in the map, or naming every part. A paper one part short is
+        # kept only while the sub-problem has too few papers to read anything from.
+        core, need = on_topic_ids(db, ctx.wid), len(scope_reading.required(topic))
+        named = {pid: scope_reading.parts_named(topic, f"{rec.title} {rec.abstract or rec.tldr}") for pid, rec in ranked}
+        inside = [item for item in ranked if item[0] in core or named[item[0]] == need]
+        near = [item for item in ranked if item not in inside and named[item[0]] >= need - 1 and need > 1]
+        kept = inside if len(inside) >= 6 else inside + near[: 8 - len(inside)]
+        if kept:
+            sub["off_field"] = len(ranked) - len(kept)
+            ranked, inside_topic = kept, len(inside)
+    else:
+        # A keyword search for the sub-problem also returns its namesakes in other fields. They do not belong here.
+        in_field = [item for item in ranked if item[0] in own or _field_hit(item[1], anchors) > 0]
+        if len(in_field) >= 6:
+            sub["off_field"] = len(ranked) - len(in_field)
+            ranked = in_field
     # A count this small next to a sizeable search pool is a failed measurement, not a tiny field.
     reliable = measured and (total >= 5 or len(ranked) < 8)
+    if topic and measured:
+        # Counted inside the topic, a small number is the answer. It is at least the papers found there.
+        total, reliable = max(total, inside_topic), True
     sub["total_papers"] = total if reliable else None
     sub["by_year"] = {str(y): c for y, c in sorted(by_year.items()) if this_year - 9 <= y <= this_year} if reliable else {}
     sub["surveys"] = sum(1 for _, rec in ranked[:40] if _SURVEY.search(rec.title))
@@ -959,7 +1041,8 @@ async def run(ctx: RunContext) -> dict:
     off_field = sum(s.get("off_field", 0) for s in subs)
     if off_field:
         anchors = " / ".join(field_anchors(ctx))
-        ctx.log(f"Set aside {off_field} search results that share a sub-problem's keywords but are not about this field ({anchors}).")
+        ctx.log(f"Set aside {off_field} search results that share a sub-problem's keywords but are not about "
+                + ("every part of the topic." if topic_of(ctx) else f"this field ({anchors})."))
     if config.load_settings().max_pdf_papers > 0:
         requested = parsed = 0
         for attempt in (1, 2):  # a paper whose PDF could not be had is replaced by the next newest one

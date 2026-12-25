@@ -340,18 +340,23 @@ def _rank_by_similarity(text: str, found: list[tuple[str, PaperRecord]], keep: i
 
 # ───────────────────────────── Evidence digest (used by the frontier scan) ─────────────────────────────
 
-def _digest(ctx: RunContext, limit: int = 45) -> tuple[str, list[dict]]:
-    """Numbered evidence digest of the workspace's most important papers."""
+def _digest(ctx: RunContext, limit: int = 45, on_topic: set[str] | None = None) -> tuple[str, list[dict]]:
+    """Numbered evidence digest of the workspace's most important papers.
+
+    `on_topic` are the papers judged to be about the whole direction. They come first and are marked,
+    so that a reader of the digest can tell the topic's papers from what they cite."""
     db, wid = ctx.db, ctx.wid
     papers = db.workspace_papers(wid)
     matrix = db.matrix_rows(wid)
     labels = {c["cluster_id"]: c["label"] for c in db.clusters(wid)}
-    papers.sort(key=lambda p: (p["id"] in matrix, (p["relevance"] or 0.0) + (p["pagerank"] or 0.0)), reverse=True)
+    marked = on_topic or set()
+    papers.sort(key=lambda p: (p["id"] in marked, p["id"] in matrix, (p["relevance"] or 0.0) + (p["pagerank"] or 0.0)), reverse=True)
     chosen = papers[:limit]
     lines = []
     for i, p in enumerate(chosen):
         row = matrix.get(p["id"])
-        head = f"[{i + 1}] {p['title']} ({p['year'] or 'n.d.'}) — cluster: {labels.get(p['cluster'], 'none')}; cited {p['citation_count']}×"
+        tag = "" if on_topic is None else " — ON TOPIC" if p["id"] in marked else " — background"
+        head = f"[{i + 1}] {p['title']} ({p['year'] or 'n.d.'}){tag} — cluster: {labels.get(p['cluster'], 'none')}; cited {p['citation_count']}×"
         if row:
             facts = "; ".join(
                 f"{k}: {v if isinstance(v, str) else ', '.join(v)}" for k, v in row.items()

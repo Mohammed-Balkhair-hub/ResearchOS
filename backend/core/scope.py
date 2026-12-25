@@ -221,9 +221,25 @@ def required(scope: dict) -> list[dict]:
     return [p for p in scope.get("parts") or [] if p.get("required")]
 
 
-def groups(scope: dict, per_part: int = 14) -> list[list[str]]:
-    """One list of alternative terms per required part: a paper must use a term from each."""
-    return [p["terms"][:per_part] for p in required(scope) if p.get("terms")]
+def groups(scope: dict, per_part: int = 14, learned: bool = True) -> list[list[str]]:
+    """One list of alternative terms per required part: a paper must use a term from each.
+
+    `learned` adds the words taken from the papers found. They widen a search, which is what they are
+    for. They are left out wherever the terms decide what belongs: a word that on-topic papers use
+    ("stratigraphy") is not a word that only on-topic papers use."""
+    return [(p["terms"] + (p.get("learned") or [] if learned else []))[:per_part] for p in required(scope) if p.get("terms")]
+
+
+def parts_named(scope: dict, text: str) -> int:
+    """How many of the required parts this text names, by the reading's own terms."""
+    return sum(1 for p in required(scope) if mentions(text, p["terms"]))
+
+
+def own_words(scope: dict, query: str) -> list[str]:
+    """The words of a query that the reading's terms do not already cover: what makes a sub-problem
+    this sub-problem, once the topic itself is taken as given."""
+    covered = [piece for p in scope.get("parts") or [] for t in p["terms"] for piece in _pieces(t)]
+    return [w for w in query_builder.tokenize(query) if w not in query_builder.STOPWORDS and not any(_same(w, c) for c in covered)]
 
 
 def _covers(query: str, part: dict) -> bool:
@@ -269,7 +285,7 @@ def describe(scope: dict) -> str:
 def part_lines(scope: dict) -> str:
     """The parts as a model is shown them when it judges papers."""
     return "\n".join(
-        f"Part {i + 1} ({'required' if p['required'] else 'optional'}): {p['name']}. Also called: {'; '.join(p['terms'][:6])}"
+        f"Part {i + 1} ({'required' if p['required'] else 'optional'}): {p['name']}. Also called: {'; '.join(p['terms'][:8])}"
         for i, p in enumerate(scope["parts"])
     )
 
