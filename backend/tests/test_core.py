@@ -2167,6 +2167,81 @@ def test_the_frontier_scan_works_inside_the_topic_and_leaves_neighbouring_fields
     assert scope.parts_named(llm.scope_answer, "Generative model for alloy compositions") == 2
 
 
+def test_a_gap_listed_under_two_sub_problems_is_kept_once_and_a_thin_sub_problem_says_so(db):
+    config.reset_cache()
+    config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
+
+    def ref(title):
+        return {"title": title, "url": "", "year": 2026, "source": "arxiv", "paper_id": None, "overlap": ""}
+
+    def point(text, paper, quote, also=()):
+        return {"point": text, "basis": "limitation", "paper": ref(paper) if paper else None, "quote": quote, "grounded": "fulltext", "scope": "field",
+                "support": "corroborated" if also else "single", "also_in": [{**ref(t), "quote": q} for t, q in also], "queries": [text[:30]],
+                "near_solved": None, "source_id": None, "check": {"status": "unchecked", "screened": 0, "note": "", "closest": [], "thin": False}}
+
+    # ── one paper belongs to two lines of work, and its limitation was read off in both ──
+    realism = "The realism of simulated training structures cannot be checked against real alloys."
+    subs = [
+        {"id": "a", "name": "Grain Boundary Sampling", "inside": 9, "open": [
+            point(realism, "Synthetic Alloys", "validation is by visual inspection only", [("Diffusion Grains", "realism of the training set is unverified")]),
+            point("No metric scores a generated grain structure against a measured one.", "Diffusion Grains", "judged only by eye")]},
+        {"id": "b", "name": "Structural Priors for Inversion", "inside": 4, "open": [
+            point("Simulated training structures have unverifiable realism and hidden bias.", "Synthetic Alloys", "hand-tuned process settings"),
+            point("No inversion with a structural prior has been run on measured data.", "Synthetic Alloys", "left for future work")]},
+    ]
+
+    class Editor(FakeLLM):
+        def _answer(self, schema, prompt, purpose):
+            if schema == "LLMDuplicates" and purpose == "frontier_merge_across":
+                # Only points of different sub-problems that share a paper or their wording are asked about.
+                assert "[1] under “Grain Boundary Sampling”" in prompt and "[2] under “Structural Priors for Inversion”" in prompt
+                assert "No metric scores" not in prompt
+                return {"groups": [{"members": [1, 2], "merged": "The realism of simulated training structures cannot be verified."},
+                                   {"members": [2, 3], "merged": "would merge two different limitations of one paper"}]}
+            return super()._answer(schema, prompt, purpose)
+
+    wid = db.create_workspace("alloys", "Generative Nano-Structural Alloy Modeling", "", {})
+    ctx, _ = _ctx(db, Editor(db), FakeSources(), wid, "gaps")
+    assert asyncio.run(frontier.merge_across(ctx, subs)) == 1
+    home, other = subs
+    kept = home["open"][0]
+    assert [pt["point"] for pt in home["open"]] == ["The realism of simulated training structures cannot be verified.", "No metric scores a generated grain structure against a measured one."]
+    assert kept["also_under"] == ["Structural Priors for Inversion"] and kept["support"] == "corroborated"
+    assert [a["title"] for a in kept["also_in"]] == ["Diffusion Grains"] and "hand-tuned process settings" in kept["more_quotes"]  # every quote kept
+    # The copy is gone from the other sub-problem, which says where it went. Its other limitation of the same paper stays.
+    assert [pt["point"] for pt in other["open"]] == ["No inversion with a structural prior has been run on measured data."]
+    assert other["listed_elsewhere"] == [{"point": kept["point"], "under": "Grain Boundary Sampling"}]
+
+    # ── a sub-problem with two papers of its own is not padded up with a neighbour's, and says it is thin ──
+    llm, sources = FakeLLM(db), FakeSources()
+    sources.corpus.clear()
+    topic = {"reading": "Generative models of the microstructure of alloys.", "out_of_scope": [], "field_words": ["alloy"],
+             "parts": [{"name": "generative models", "terms": ["generative"], "required": True}, {"name": "microstructure", "terms": ["structural", "grain"], "required": True},
+                       {"name": "alloys", "terms": ["alloy"], "required": True}]}
+    rows = [(f"Generative model of structural dendrites in an alloy, study {n}", "dendrites") for n in (1, 2)]
+    rows += [(f"Generative tomography of dendrites in an alloy melt, study {n}", "dendrites") for n in range(3, 9)]  # no microstructure part
+    for i, (title, abstract) in enumerate(rows):
+        sources.corpus[f"W7{i}"] = PaperRecord(title=title, abstract=abstract, year=2025, pub_date="2025-02-01", openalex_id=f"W7{i}", doi=f"10.7/d{i}", citation_count=10, source="openalex")
+    db.update_workspace(wid, config={"scope": topic}, queries=["generative structural alloy"])
+    ctx, _ = _ctx(db, llm, sources, wid, "gaps")
+    sub = {"id": "d", "name": "Dendrite Generation", "core_query": "dendrites alloy", "alt_queries": [], "map_paper_ids": []}
+    pool = asyncio.run(frontier.deep_dive(ctx, sub))
+    assert sub["inside"] == 2 and sub["thin"] and sub["off_field"] == 5
+    assert len(pool) == 3 and sum("structural" in rec.title for _, rec in pool) == 2  # one neighbour, only to reach the three an assessment needs
+    # A gap that only the neighbour's paper states is that neighbour's gap: kept as a lead, and marked.
+    neighbour = next(rec.title for _, rec in pool if "tomography" in rec.title)
+    sub["open"] = [point("Tomography is too slow for casting.", neighbour, "slow", [(neighbour + " b", "slow too")]),
+                   point("Generated dendrites are not compared with measured ones.", pool[0][1].title, "not compared")]
+    assert frontier._demote_outside(ctx, sub) == 1
+    lead = next(pt for pt in sub["open"] if pt.get("outside"))
+    assert lead["point"].startswith("Tomography") and lead["support"] == "single" and sub["open"][-1] is lead
+    sub.update(total_papers=2, by_year={}, surveys=0, crowded=False)
+    frontier.score(sub, pool)
+    plain = dict(sub, thin=False)
+    frontier.score(plain, pool)
+    assert sub["frontier_score"] == pytest.approx(plain["frontier_score"] * 0.7, abs=0.002)  # two papers do not make a front
+
+
 def test_request_wording_is_removed_but_subject_terms_are_kept():
     terms, dropped = query_builder.keywords(SENTENCE)
     assert terms == ["3d", "novel", "view", "sythesesi", "3dgs", "variatns"]  # typos are handled later, with a vocabulary

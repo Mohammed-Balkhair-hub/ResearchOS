@@ -47,6 +47,8 @@ from .schemas import (
 from .synthesis_agents import _digest, _listing, _map_overview, _rank_by_similarity
 
 MAX_SUBPROBLEMS = 8
+MIN_INSIDE = 3       # papers an assessment needs before it says anything
+THIN_SUBPROBLEM = 5  # fewer papers of its own than this: said so wherever the sub-problem is shown
 FRONTIER_SIZE = 4
 LISTED = 24  # papers per sub-problem that go to the assessment
 FULLTEXT_PER_SUBPROBLEM = 10  # of those, the newest ones whose limitations are read from the PDF
@@ -378,10 +380,16 @@ async def deep_dive(ctx: RunContext, sub: dict) -> list[tuple[str, PaperRecord]]
         named = {pid: scope_reading.parts_named(topic, f"{rec.title} {rec.abstract or rec.tldr}") for pid, rec in ranked}
         inside = [item for item in ranked if item[0] in core or named[item[0]] == need]
         near = [item for item in ranked if item not in inside and named[item[0]] >= need - 1 and need > 1]
-        kept = inside if len(inside) >= 6 else inside + near[: 8 - len(inside)]
+        # A sub-problem is read from its own papers. A paper one part short is a neighbour's paper, and a
+        # gap read from it is the neighbour's gap, so it is used only to reach the three papers an
+        # assessment needs, and a gap that rests on it alone is kept as a lead (see `_demote_outside`).
+        kept = inside if len(inside) >= MIN_INSIDE else inside + near[: MIN_INSIDE - len(inside)]
         if kept:
             sub["off_field"] = len(ranked) - len(kept)
             ranked, inside_topic = kept, len(inside)
+            sub["inside"] = len(inside)
+            sub["thin"] = len(inside) < THIN_SUBPROBLEM
+            ctx.notes.setdefault("inside_titles", {})[sub.get("id")] = {query_builder_title(rec.title) for _, rec in inside}
     else:
         # A keyword search for the sub-problem also returns its namesakes in other fields. They do not belong here.
         in_field = [item for item in ranked if item[0] in own or _field_hit(item[1], anchors) > 0]
@@ -619,6 +627,90 @@ async def assess(ctx: RunContext, sub: dict, pool: list[tuple[str, PaperRecord]]
 _SUPPORT_ORDER = ("corroborated", "single", "inferred")
 
 
+def query_builder_title(title: str) -> str:
+    return " ".join(query_builder.tokenize(title))
+
+
+def _demote_outside(ctx: RunContext, sub: dict) -> int:
+    """In a sub-problem padded with a neighbour's papers, a gap that only those papers state is the
+    neighbour's gap. It stays, as a lead stated by one paper, and says where it came from."""
+    inside = (ctx.notes.get("inside_titles") or {}).get(sub.get("id"))
+    if inside is None:
+        return 0
+    moved = 0
+    for pt in sub["open"]:
+        stating = [query_builder_title(t) for t, _ in _stating(pt)]
+        if stating and not any(t in inside for t in stating):
+            pt["support"], pt["scope"], pt["outside"] = "single", "specific", True
+            moved += 1
+    if moved:
+        sub["open"].sort(key=lambda pt: (_SUPPORT_ORDER.index(pt["support"]), bool(pt.get("outside"))))  # the sub-problem's own leads first
+    return moved
+
+
+async def merge_across(ctx: RunContext, subs: list[dict]) -> int:
+    """Fold a bottleneck that several sub-problems list into one gap, kept where it is best supported.
+
+    One paper often belongs to two lines of work, and its limitation is then read off in both. Listed
+    twice it looks like two gaps and is checked twice. It is kept once, with every paper and quote of
+    its copies, and says which other sub-problems it applies to. Returns how many copies went away."""
+    flat = [(si, pi) for si, sub in enumerate(subs) for pi in range(len(sub["open"]))]
+    points = [subs[si]["open"][pi] for si, pi in flat]
+    pairs = [(i, j) for i, j in duplicate_candidates(points) if flat[i][0] != flat[j][0]]
+    if not pairs:
+        return 0
+    worth = sorted({i for pair in pairs for i in pair})
+    number = {i: n for n, i in enumerate(worth, start=1)}
+    lines = []
+    for i in worth:
+        pt = points[i]
+        said = "; ".join(f"“{q}” ({t[:70]})" if q else t[:70] for t, q in _stating(pt)) or "no paper states it"
+        lines.append(f"[{number[i]}] under “{subs[flat[i][0]]['name']}”: {pt['point']}\n    evidence: {said}")
+    try:
+        result = await ctx.llm.structured(
+            "gaps", LLMDuplicates,
+            "These open points were drawn from different sub-problems of one research topic. A paper can belong to two "
+            "sub-problems, and its limitation is then listed under both.\n\n" + "\n".join(lines)
+            + "\n\nPairs worth a look: " + ", ".join(f"{number[i]} & {number[j]}" for i, j in pairs) + ".\n\n"
+            "Two points are the same only if solving one would solve the other. The same kind of weakness in two different "
+            "settings (no field validation of method A, no field validation of method B) is NOT the same. Group only points "
+            "that are the same and give one sentence that states the bottleneck once; leave every other point out. Return no "
+            "groups if none are the same.",
+            system="You are a careful editor removing repetition from a research summary. Merging two different problems loses one of them, so merge only when sure.",
+            purpose="frontier_merge_across", ctx=ctx.billing, max_tokens=1800,
+        )
+    except BudgetExceeded:
+        raise
+    except LLMError as exc:
+        ctx.log(f"Could not look for gaps repeated across sub-problems: {exc}", "warn")
+        return 0
+    by_number = {n: i for i, n in number.items()}
+    taken: set[int] = set()
+    gone = 0
+    for group in result.groups:
+        members = [by_number[n] for n in dict.fromkeys(group.members) if n in by_number and by_number[n] not in taken]
+        if len({flat[i][0] for i in members}) < 2:
+            continue
+        taken.update(members)
+        # Home: the sub-problem whose copy is best supported, then the one with more papers of its own.
+        home = min(members, key=lambda i: (_SUPPORT_ORDER.index(points[i]["support"]), -(subs[flat[i][0]].get("inside") or subs[flat[i][0]].get("pool_size") or 0)))
+        merged = _merge([points[i] for i in members], group.merged)
+        merged.pop("outside", None)
+        others = [subs[flat[i][0]] for i in members if flat[i][0] != flat[home][0]]
+        merged["also_under"] = list(dict.fromkeys(o["name"] for o in others))
+        home_sub = subs[flat[home][0]]
+        for i in members:
+            sub = subs[flat[i][0]]
+            sub["open"] = [pt for pt in sub["open"] if pt is not points[i]]
+            if sub is not home_sub:
+                sub.setdefault("listed_elsewhere", []).append({"point": merged["point"], "under": home_sub["name"]})
+                gone += 1
+        gone += sum(1 for i in members if subs[flat[i][0]] is home_sub) - 1
+        home_sub["open"].append(merged)
+        home_sub["open"].sort(key=lambda pt: _SUPPORT_ORDER.index(pt["support"]))
+    return gone
+
+
 def _content_words(text: str) -> set[str]:
     return {t for t in query_builder.tokenize(text) if t not in query_builder.STOPWORDS and len(t) > 2}
 
@@ -738,6 +830,8 @@ def score(sub: dict, pool: list[tuple[str, PaperRecord]]) -> None:
     sub["frontier_score"] = frontier_score(profile, openness, sub["total_papers"] if sub["total_papers"] is not None else len(pool))
     if sub["total_papers"] is None:
         sub["frontier_score"] = round(sub["frontier_score"] * 0.85, 3)  # an estimate deserves less confidence than a measurement
+    if sub.get("thin"):
+        sub["frontier_score"] = round(sub["frontier_score"] * 0.7, 3)  # two papers do not make a front
 
 
 # ───────────────────────────── 5. Verify ─────────────────────────────
@@ -1063,6 +1157,16 @@ async def run(ctx: RunContext) -> dict:
     folded = sum(await asyncio.gather(*(merge_duplicates(ctx, s) for s in subs)))
     if folded:
         ctx.log(f"Merged {folded} open point{'s' if folded != 1 else ''} that stated the same bottleneck as another one.")
+    shared = await merge_across(ctx, subs)
+    if shared:
+        ctx.log(f"{shared} open point{'s were' if shared != 1 else ' was'} listed under more than one sub-problem; each is now kept once, where it is best supported.")
+    outside = sum(_demote_outside(ctx, s) for s in subs)
+    if outside:
+        ctx.log(f"{outside} open point{'s rest' if outside != 1 else ' rests'} only on a paper that is one part short of the topic; kept as a lead, not as a gap of the field.")
+    thin = [s["name"] for s in subs if s.get("thin")]
+    if thin:
+        ctx.log("Thin evidence: " + "; ".join(f"{s['name']} ({s.get('inside', 0)} paper{'s' if s.get('inside', 0) != 1 else ''} of its own)" for s in subs if s.get("thin"))
+                + ". Their gaps are read from very few papers.", "warn")
     proposed = sum(len(s["open"]) for s in subs)
 
     ctx.progress("Checking each open point against the literature", 0.55)

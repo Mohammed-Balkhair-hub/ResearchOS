@@ -744,6 +744,7 @@ function SubproblemRow({
             {leads.length > 0 && ` · ${leads.length} weaker lead${leads.length === 1 ? '' : 's'}`}
             {` · ${size}`}
             {sub.growth !== null && ` · ×${sub.growth >= 10 ? Math.round(sub.growth) : sub.growth.toFixed(1)} in two years`}
+            {sub.thin && ' · thin evidence'}
           </span>
         </span>
         <span className="hidden shrink-0 sm:block">
@@ -758,6 +759,18 @@ function SubproblemRow({
             <p className="text-[13px] leading-relaxed text-ink-2">
               <Glossed text={sub.about || sub.definition} />
             </p>
+            {sub.thin && (
+              <p className="rounded-lg border border-accent/40 bg-accent/10 px-2.5 py-1.5 text-xs leading-relaxed text-ink">
+                Thin evidence: only {sub.inside ?? 0} paper{(sub.inside ?? 0) === 1 ? '' : 's'} found {(sub.inside ?? 0) === 1 ? 'is' : 'are'} about this
+                sub-problem and every part of your topic. Read its gaps as leads.
+              </p>
+            )}
+            {(sub.listed_elsewhere?.length ?? 0) > 0 && (
+              <p className="text-xs leading-relaxed text-ink-3">
+                {sub.listed_elsewhere!.length} gap{sub.listed_elsewhere!.length === 1 ? ' was' : 's were'} read off here too and{' '}
+                {sub.listed_elsewhere!.length === 1 ? 'is' : 'are'} listed once, under {[...new Set(sub.listed_elsewhere!.map((x) => x.under))].join(', ')}.
+              </p>
+            )}
             {sub.summary && (
               <p className="text-[13px] leading-relaxed text-ink">
                 <Glossed text={sub.summary} />
@@ -865,6 +878,8 @@ function gapFacts(pt: SubproblemPoint): string {
     else if (!check.thin) facts.push('none come close');
     if (check.thin) facts.push('weak check');
   }
+  if (pt.also_under?.length) facts.push(`also applies to ${pt.also_under.join(', ')}`);
+  if (pt.outside) facts.push('its paper is one part short of the topic');
   return facts.join(' · ');
 }
 

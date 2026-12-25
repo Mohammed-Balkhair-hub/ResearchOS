@@ -39,6 +39,15 @@ All notable changes to ResearchOS are recorded here. The format follows
   paper that matches something listed as left out fails the part. On topic now starts at 6 of 10.
   Words learned from the papers found widen the search and no longer decide what belongs.
 
+- **A thin sub-problem says so, and is not padded.** A sub-problem with few papers of its own was
+  filled up with papers one part short of the topic, and gaps were then read off those. It is now
+  read from its own papers. A neighbour's paper is used only to reach the three an assessment needs,
+  a gap that only such a paper states is kept as a lead and marked, and a sub-problem with fewer
+  than five papers of its own is labelled *thin evidence* and ranks lower.
+- **A gap listed under several sub-problems is kept once.** One paper often belongs to two lines of
+  work, and its limitation was read off in both. The copies are merged where the gap is best
+  supported, with every paper and quote, and the gap says which other sub-problems it applies to.
+
 These apply to maps built from now on, with an AI key. A build makes one more workhorse call and
 judges up to 300 abstracts on the lite tier, where it judged 84.
 

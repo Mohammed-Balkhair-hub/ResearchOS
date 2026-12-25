@@ -431,6 +431,10 @@ export type GapLevel = 'wide_open' | 'close_work' | 'partly_solved' | 'unverifie
 export interface SubproblemPoint {
   /** The gap, stated precisely. This is the wording a study is started on. */
   point: string;
+  /** Other sub-problems the same gap was read off in. It is listed once, here. */
+  also_under?: string[];
+  /** True when the only paper stating it is one part short of the topic: a lead from a neighbouring line of work. */
+  outside?: boolean;
   /** Present on open points. */
   level?: GapLevel;
   /** A few words naming what is missing, and one or two plain sentences for a reader new to the field.
@@ -480,6 +484,12 @@ export interface RuledOutPoint {
 export interface Subproblem {
   id: string;
   name: string;
+  /** Papers found that are about this sub-problem and every part of the topic. Absent when the direction was not read into parts. */
+  inside?: number;
+  /** True when that number is too small to read gaps from with any confidence. */
+  thin?: boolean;
+  /** Gaps read off here as well, and kept once under another sub-problem. */
+  listed_elsewhere?: { point: string; under: string }[];
   definition: string;
   core_query: string;
   stage: MaturityStage;

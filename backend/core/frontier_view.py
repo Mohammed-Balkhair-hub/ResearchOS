@@ -270,6 +270,8 @@ def _gap_block(number: str, pt: dict, full: bool) -> list[str]:
         out.append(f"- **Nearest solved:** {near['point']}" + (f" ({_ref(near.get('paper'))})" if near.get("paper") else ""))
         out.append(f"- **What is still missing:** {near['differs'] or 'not stated by the analysis; compare the two before relying on this gap'}")
     out.append(f"- **Check:** {_check_line(pt)}")
+    if pt.get("also_under"):
+        out.append(f"- **Also applies to:** {'; '.join(pt['also_under'])}. The same gap was read off there, and is listed once.")
     if pt.get("original") and pt["original"] != pt["point"]:
         out.append(f"- **Before the check, the gap read:** {pt['original']}")
     closest = (pt.get("check") or {}).get("closest") or []
@@ -282,7 +284,9 @@ def _gap_block(number: str, pt: dict, full: bool) -> list[str]:
 
 def _lead_line(pt: dict) -> str:
     title = f"**{pt['title']}.** " if pt.get("title") else ""
-    return f"- {title}{pt['point']} ({LEVEL_LABEL[openness(pt)]}; {_evidence_line(pt)}" + (f"; {_ref(pt['paper'])}" if pt.get("paper") else "") + ")"
+    outside = "; its paper is one part short of the topic" if pt.get("outside") else ""
+    also = f"; also applies to {', '.join(pt['also_under'])}" if pt.get("also_under") else ""
+    return f"- {title}{pt['point']} ({LEVEL_LABEL[openness(pt)]}; {_evidence_line(pt)}{outside}{also}" + (f"; {_ref(pt['paper'])}" if pt.get("paper") else "") + ")"
 
 
 def brief(db: Database, wid: str, detail: str = "full") -> dict | None:
@@ -341,6 +345,10 @@ def brief(db: Database, wid: str, detail: str = "full") -> dict | None:
             out.append("- **Papers per year:** " + ", ".join(f"{y}: {c}" for y, c in s["by_year"].items()))
         if s.get("evidence"):
             out.append(f"- **Judged from:** {s['evidence']['papers']} papers, {s['evidence']['fulltext']} read in full")
+        if s.get("thin"):
+            n = s.get("inside") or 0
+            out.append(f"- **Thin evidence:** only {n} paper{'s' if n != 1 else ''} found {'are' if n != 1 else 'is'} about this sub-problem and every part of "
+                       "the topic. Read what follows as leads.")
         if s.get("summary"):
             out += ["", s["summary"]]
         out.append("")
@@ -360,6 +368,9 @@ def brief(db: Database, wid: str, detail: str = "full") -> dict | None:
                     out += _gap_block(f"{i}.{k}", pt, full)
             else:
                 out += [*(_lead_line(pt) for pt in leads), ""]
+        if s.get("listed_elsewhere"):
+            out += ["### Listed under another sub-problem", "", "Read off here too, and kept once where more papers state it.", "",
+                    *(f"- {item['point']} (see {item['under']})" for item in s["listed_elsewhere"]), ""]
         if s.get("solved"):
             out += ["### Already solved", "", *(f"- {pt['point']}" + (f" ({_ref(pt['paper'])})" if pt.get("paper") else "") for pt in s["solved"]), ""]
         if s.get("ruled_out"):
