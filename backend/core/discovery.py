@@ -21,6 +21,7 @@ import math
 import re
 import time
 import xml.etree.ElementTree as ET
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Callable
@@ -28,6 +29,7 @@ from typing import Callable
 import httpx
 
 from . import config, query_builder
+from . import scope as scope_reading
 from .llm_client import LLMError
 from .runtime import RunContext
 from .schemas import LLMQueryPlan, LLMTriage, PaperRecord, clean_arxiv_id, clean_doi
@@ -191,12 +193,20 @@ class Sources:
             params["filter"] = ",".join(filters)
         return self._oa_records(await self._oa(params))
 
-    async def oa_year_counts(self, query: str) -> tuple[int, dict[int, int]]:
+    async def oa_year_counts(self, query: str, any_of: list[str] | None = None) -> tuple[int, dict[int, int]]:
         """Size of the literature whose title or abstract contains every word of `query`, and how it
-        is spread over publication years. One call; this is the raw material for maturity estimates."""
-        words = " ".join(w for w in query_builder.tokenize(query) if w not in _QUERY_STOP)
-        if not words:
+        is spread over publication years. One call; this is the raw material for maturity estimates.
+
+        `any_of` are the words of a field ("protein", "peptide", "enzyme"): the paper must also
+        use one of them, whichever. A field goes by several words, and requiring a single one of them
+        undercounts as surely as requiring none counts every field at once."""
+        tokens = [w for w in query_builder.tokenize(query) if w not in _QUERY_STOP]
+        field_words = [a for a in (any_of or []) if a]
+        if field_words:
+            tokens = [w for w in tokens if w not in field_words and w.rstrip("s") not in field_words]
+        if not tokens:
             return 0, {}
+        words = " ".join(tokens) if not field_words else f"({' AND '.join(tokens)}) AND ({' OR '.join(field_words)})"
         payload = await self._oa({"filter": f"title_and_abstract.search:{words}", "group_by": "publication_year"})
         by_year: dict[int, int] = {}
         for group in payload.get("group_by") or []:
@@ -205,6 +215,24 @@ class Sources:
             except (KeyError, TypeError, ValueError):
                 continue
         return int((payload.get("meta") or {}).get("count") or sum(by_year.values())), by_year
+
+    async def oa_all_of(self, groups: list[list[str]], per_page: int = 200, sort: str = "cited_by_count:desc",
+                        from_date: str | None = None, year_from: int | None = None, page: int = 1) -> tuple[int, list[PaperRecord]]:
+        """Works whose title or abstract uses a term from EVERY group, and how many such works exist.
+
+        This is the precise half of the search: where a keyword query returns whatever ranks best, this
+        returns the whole set of papers that name every part of the topic, and its size says how much of
+        it was read. A filter call, so it costs a tenth of a relevance search."""
+        expression = scope_reading.boolean(groups)
+        if not expression:
+            return 0, []
+        filters = [f"title_and_abstract.search:{expression}"]
+        if from_date:
+            filters.append(f"from_publication_date:{from_date}")
+        elif year_from:
+            filters.append(f"from_publication_date:{year_from}-01-01")
+        payload = await self._oa({"filter": ",".join(filters), "per-page": max(1, min(200, per_page)), "page": page, "sort": sort, "select": OA_SELECT})
+        return int((payload.get("meta") or {}).get("count") or 0), self._oa_records(payload)
 
     async def oa_fetch(self, openalex_ids: list[str]) -> list[PaperRecord]:
         """Batch-fetch works by OpenAlex ID (50 per call)."""
@@ -382,6 +410,10 @@ class Sources:
             root = await self._arxiv_query(" OR ".join(f"all:{w}" for w in words), max_results, False)
         if root is None:
             return []
+        return self._arxiv_records(root)
+
+    @staticmethod
+    def _arxiv_records(root: ET.Element) -> list[PaperRecord]:
         out: list[PaperRecord] = []
         for entry in root.findall("a:entry", _ATOM):
             arxiv_id = clean_arxiv_id((entry.findtext("a:id", "", _ATOM) or "").strip())
@@ -407,6 +439,14 @@ class Sources:
                 )
             )
         return out
+
+    async def arxiv_all_of(self, groups: list[list[str]], max_results: int = 60, newest_first: bool = False) -> list[PaperRecord]:
+        """arXiv preprints that use a term from every group (see `oa_all_of`)."""
+        clauses = ["(" + " OR ".join(f'all:"{t}"' if " " in t else f"all:{t}" for t in group[:6]) + ")" for group in groups if group]
+        if not clauses:
+            return []
+        root = await self._arxiv_query(" AND ".join(clauses), max_results, newest_first)
+        return self._arxiv_records(root) if root is not None else []
 
     # ── Identifier resolution (manual "add paper") ────────────────────────
 
@@ -473,6 +513,11 @@ class Candidate:
     reason: str = ""
     score: float = 0.0
     lexical: float = 0.0
+    # Set when the direction was read into parts (scope.py): which parts the paper is about, and
+    # "core" (every required part), "adjacent" (a required part is missing) or "off".
+    parts: set[int] = field(default_factory=set)
+    tier: str = ""
+    missing: list[str] = field(default_factory=list)
 
 
 def _norm(values: list[float]) -> list[float]:
@@ -501,14 +546,19 @@ async def interpret_direction(ctx: RunContext, direction: str) -> query_builder.
     return query_builder.interpret(direction, first_pass)
 
 
-async def plan_queries(ctx: RunContext, direction: str, description: str = "") -> list[str]:
+async def plan_queries(ctx: RunContext, direction: str, description: str = "", scope: dict | None = None) -> list[str]:
     """Expand a research direction into complementary search queries.
 
-    With an LLM: the lite tier writes them (and fixes typos while doing so). Without one, or if that
-    call fails: the key-free interpreter above. Either way the raw sentence is never sent to the
-    search engines as-is, because they match every word literally.
+    With a reading of the direction (scope.py): built from its parts, so that every query names every
+    required part. Without one and with an LLM: the lite tier writes them. Without either, or if that
+    call fails: the key-free interpreter above. The raw sentence is never sent to the search engines
+    as-is, because they match every word literally.
     """
     base = re.sub(r"\s+", " ", direction).strip()
+    if scope:
+        built = scope_reading.queries(scope)
+        if built:
+            return built
     if ctx.llm.ready():
         try:
             plan = await ctx.llm.structured(
@@ -521,7 +571,8 @@ async def plan_queries(ctx: RunContext, direction: str, description: str = "") -
                 "typos, expand or keep well-known acronyms, and leave out request wording such as 'recent', 'all "
                 "techniques', 'variants' or 'trade-offs'. The first query states the core topic as plainly as possible. "
                 "The others cover the main method families, common synonyms or older names for the same idea, and "
-                "evaluation or benchmark angles; make them complementary rather than paraphrases.",
+                "evaluation or benchmark angles; make them complementary rather than paraphrases. Keep every specific "
+                "word of the direction: do not replace it with a broader one.",
                 system="You are an expert research librarian.",
                 purpose="query_planning", ctx=ctx.billing, max_tokens=1500,
             )
@@ -540,11 +591,48 @@ async def plan_queries(ctx: RunContext, direction: str, description: str = "") -
     return list(dict.fromkeys(q for q in queries if q))[:5]
 
 
-async def _triage(ctx: RunContext, direction: str, candidates: list[Candidate]) -> None:
-    """Score candidates 0-10 against the direction in parallel batches (lite tier, cached per batch)."""
+def _classify(cand: Candidate, scope: dict) -> None:
+    """Turn the model's part-by-part answer into a tier. A paper that misses a required part is
+    adjacent whatever score it was given: that is the difference between this topic and its neighbours."""
+    parts = scope.get("parts") or []
+    cand.missing = [p["name"] for i, p in enumerate(parts) if p.get("required") and (i + 1) not in cand.parts]
+    relevance = cand.relevance or 0.0
+    if cand.missing:
+        cand.tier = "adjacent" if relevance >= 0.3 else "off"
+        cand.relevance = min(relevance, 0.5)
+    else:
+        cand.tier = "core" if relevance >= 0.5 else "off"
+
+
+async def _triage(ctx: RunContext, direction: str, candidates: list[Candidate], scope: dict | None = None) -> None:
+    """Score candidates 0-10 against the direction in parallel batches (lite tier, cached per batch).
+
+    With a reading of the direction, each paper is also judged part by part, and that decides whether
+    it is on topic: a famous paper about two of three parts is a neighbour, not a member."""
     if not candidates or not ctx.llm.ready():
         return
     batches = [candidates[i : i + 12] for i in range(0, len(candidates), 12)]
+    if scope:
+        brief = (
+            f"Research direction:\n<direction>{direction}</direction>\n"
+            f"How it is read: {scope.get('reading', '')}\n{scope_reading.part_lines(scope)}\n"
+            + (f"Not part of it: {'; '.join(scope['out_of_scope'])}\n" if scope.get("out_of_scope") else "")
+            + "\nFor every paper below give:\n"
+            "- parts: the numbers of the parts the paper is really about. A part counts when it is a subject of the work. It "
+            "does not count when its words only appear in passing, or when the paper is about a neighbouring idea.\n"
+            "- score, 0-10, for how useful the paper is to someone mapping this direction: 9-10 about every required part and "
+            "squarely this topic; 6-8 about every required part, less central; at most 5 when a required part is missing, "
+            "however good or famous the paper is; 0-2 unrelated.\n"
+            "- reason: at most 12 words. When a required part is missing, name it.\n"
+            "Judge the content, not the fame. Return one item per paper number.\n\n"
+        )
+    else:
+        brief = (
+            f"Research direction:\n<direction>{direction}</direction>\n\n"
+            "Score every paper below for how useful it is to someone mapping this direction:\n"
+            "9-10 squarely about it; 6-8 closely related method, problem or key background; 3-5 tangential; 0-2 unrelated.\n"
+            "Judge the content, not the fame. Return one item per paper number.\n\n"
+        )
 
     async def run(batch: list[Candidate]) -> None:
         listing = "\n\n".join(
@@ -553,37 +641,165 @@ async def _triage(ctx: RunContext, direction: str, candidates: list[Candidate]) 
         )
         try:
             result = await ctx.llm.structured(
-                "lite", LLMTriage,
-                f"Research direction:\n<direction>{direction}</direction>\n\n"
-                "Score every paper below for how useful it is to someone mapping this direction:\n"
-                "9-10 squarely about it; 6-8 closely related method, problem or key background; 3-5 tangential; 0-2 unrelated.\n"
-                "Judge the content, not the fame. Return one item per paper number.\n\n" + listing,
+                "lite", LLMTriage, brief + listing,
                 system="You screen papers for a literature map. Be discriminating: most keyword matches are only tangential.",
-                purpose="abstract_triage", ctx=ctx.billing, max_tokens=3000,
+                purpose="abstract_triage", ctx=ctx.billing, max_tokens=3500,
             )
         except LLMError as exc:
             ctx.log(f"Triage batch failed, keeping heuristic ranking for it: {exc}", "warn")
             return
         for item in result.items:
             if 1 <= item.n <= len(batch):
-                batch[item.n - 1].relevance = item.score / 10.0
-                batch[item.n - 1].reason = item.reason
+                cand = batch[item.n - 1]
+                cand.relevance = item.score / 10.0
+                cand.reason = item.reason
+                if scope:
+                    cand.parts = {n for n in item.parts if 1 <= n <= len(scope.get("parts") or [])}
+                    _classify(cand, scope)
 
     await asyncio.gather(*(run(b) for b in batches))
 
 
+async def _more_terms(ctx: RunContext, scope: dict, core: list[Candidate]) -> dict[int, list[str]]:
+    """Terms the on-topic papers use for each part that the search has not used yet.
+
+    A reading lists the terms the model thought of. The papers found say what the field really calls
+    things; searching again with those words is what reaches the papers the first round could not.
+    A proposed term is kept only when at least two of the papers really use it."""
+    parts = scope.get("parts") or []
+    if not ctx.llm.ready() or len(core) < 5 or not parts:
+        return {}
+    titles = "\n".join(f"- {c.record.title}" for c in core[:60])
+    try:
+        result = await ctx.llm.structured(
+            "lite", scope_reading.LLMMoreTerms,
+            f"A literature search on this topic: {scope.get('reading', '')}\n\nIts parts, and the terms searched so far:\n"
+            + "\n".join(f"Part {i + 1}: {p['name']}. Searched: {'; '.join(p['terms'])}" for i, p in enumerate(parts))
+            + f"\n\nTitles of the papers found so far that are on topic:\n{titles}\n\n"
+            "For each part, list up to 5 further terms that these titles use for it and that are not searched yet: another "
+            "name for the same thing, a narrower kind of it, an abbreviation. One to three words each, copied from the "
+            "titles. Leave a part's list empty when the titles add nothing.",
+            system="You are an expert research librarian.", purpose="scope_terms", ctx=ctx.billing, max_tokens=1200,
+        )
+    except LLMError as exc:
+        ctx.log(f"Could not learn further search terms from the papers found: {exc}", "warn")
+        return {}
+    texts = [f"{c.record.title} {c.record.abstract or ''}" for c in core]
+    out: dict[int, list[str]] = {}
+    for item in result.parts:
+        if not 1 <= item.n <= len(parts):
+            continue
+        part = parts[item.n - 1]
+        fresh: list[str] = []
+        for term in item.terms:
+            term = scope_reading._clean(term)
+            if not term or len(term) < 3 or len(term.split()) > 4 or scope_reading.mentions(term, part["terms"] + fresh):
+                continue
+            if sum(1 for t in texts if scope_reading.mentions(t, [term])) >= 2:
+                fresh.append(term)
+        if fresh:
+            out[item.n - 1] = fresh[:5]
+    return out
+
+
+def _absorb(ctx: RunContext, pool: dict[str, Candidate], records: list[PaperRecord], source: str, *,
+            since: str | None, year_from: int | None, weight: float = 1.0) -> int:
+    """Add search results to the pool. Returns how many were not in it yet."""
+    added = 0
+    for rank, rec in enumerate(records):
+        if since and rec.pub_date and rec.pub_date < since:
+            continue
+        if year_from and rec.year and rec.year < year_from:
+            continue
+        pid = ctx.db.upsert_paper(rec)
+        cand = pool.get(pid)
+        if cand is None:
+            cand = pool[pid] = Candidate(pid, rec)
+            added += 1
+        cand.rrf += weight / (60 + rank)
+        cand.sources.add(source)
+    return added
+
+
+async def _resolve(ctx: RunContext, candidates: list[Candidate]) -> None:
+    """Papers found only through arXiv or Semantic Scholar lack citation data and reference lists: look them up in OpenAlex."""
+    unresolved = [c for c in candidates if not (ctx.db.get_paper(c.paper_id) or {}).get("openalex_id")]
+    dois = [c.record.doi or (f"10.48550/arxiv.{c.record.arxiv_id}" if c.record.arxiv_id else "") for c in unresolved]
+    if any(dois):
+        try:
+            for rec in await ctx.sources.oa_by_doi([d for d in dois if d]):
+                ctx.db.upsert_paper(rec)
+        except SourceUnavailable as exc:
+            ctx.log(str(exc), "warn")
+
+
+def _stored(ctx: RunContext, pool: dict[str, Candidate], known: set[str]) -> list[Candidate]:
+    out: list[Candidate] = []
+    for cand in pool.values():
+        if cand.paper_id in known:
+            continue
+        stored = ctx.db.get_paper(cand.paper_id)
+        if stored is None:  # merged into another record during resolution
+            continue
+        cand.record = ctx.db.to_record(stored)
+        out.append(cand)
+    return out
+
+
+async def _search_all_of(ctx: RunContext, pool: dict[str, Candidate], groups: list[list[str]], *, since: str | None,
+                         year_from: int | None, deep: bool) -> tuple[int | None, int]:
+    """Fetch the papers that name every required part: the most cited and the newest, and all of them
+    when there are few enough. Returns (how many such papers exist, how many were new to the pool)."""
+    src = ctx.sources
+    if not groups:
+        return None, 0
+    calls = [src.oa_all_of(groups, 200, "publication_date:desc", from_date=since, year_from=year_from)]
+    if not since:
+        calls.append(src.oa_all_of(groups, 200, "cited_by_count:desc", year_from=year_from))
+    calls.append(src.arxiv_all_of(groups, 60, newest_first=bool(since)))
+    results = await asyncio.gather(*calls, return_exceptions=True)
+    matching: int | None = None
+    added = 0
+    for res in results:
+        if isinstance(res, SourceUnavailable):
+            ctx.log(str(res), "warn")
+        elif isinstance(res, Exception):
+            ctx.log(f"A combined search failed: {type(res).__name__}: {res}", "warn")
+        elif isinstance(res, tuple):
+            matching = max(matching or 0, res[0])
+            added += _absorb(ctx, pool, res[1], "openalex", since=since, year_from=year_from, weight=1.5)
+        else:
+            added += _absorb(ctx, pool, res, "arxiv", since=since, year_from=year_from, weight=1.5)
+    # Few enough to read them all: fetch the middle of the list too, so that nothing is left to ranking.
+    if deep and matching and 400 < matching <= 800:
+        for page in range(2, (matching + 199) // 200 + 1):
+            try:
+                _, more = await src.oa_all_of(groups, 200, "cited_by_count:desc", year_from=year_from, page=page)
+            except SourceUnavailable as exc:
+                ctx.log(str(exc), "warn")
+                break
+            added += _absorb(ctx, pool, more, "openalex", since=since, year_from=year_from, weight=1.0)
+    return matching, added
+
+
 async def discover(ctx: RunContext, direction: str, queries: list[str], *, year_from: int | None, limit: int,
-                   since: str | None = None, known: set[str] | None = None) -> list[Candidate]:
+                   since: str | None = None, known: set[str] | None = None, scope: dict | None = None) -> list[Candidate]:
     """Search all sources, fuse, enrich, triage and rank. Returns candidates best-first.
 
     `since` (ISO date) switches to incremental mode: only papers published after it are searched,
     and `known` paper IDs are skipped before any LLM call is made.
+
+    With `scope` (the direction read into parts) the search has two halves. Keyword queries bring what
+    ranks best. A combined search brings the papers that name every part, and says how many there are,
+    so the run knows how much of the topic it read. Each paper is then judged part by part, and the
+    search repeats with the words the on-topic papers use until a round adds little. What is on topic
+    beyond `limit`, and what is only adjacent, is left in `ctx.notes["search"]` for the caller.
     """
     src = ctx.sources
     known = known or set()
+    use_scope = bool(scope and scope_reading.required(scope) and ctx.llm.ready())
     tasks: list[tuple[str, asyncio.Future]] = []
-    oa_queries = queries[:4]
-    for q in oa_queries:
+    for q in queries[: 6 if use_scope else 4]:
         tasks.append((f"openalex:{q}", asyncio.ensure_future(src.oa_search(q, 25, from_date=since, year_from=year_from))))
     for q in queries[:3]:
         tasks.append((f"arxiv:{q}", asyncio.ensure_future(src.arxiv_search(q, 25 if since else 20, newest_first=bool(since)))))
@@ -602,22 +818,19 @@ async def discover(ctx: RunContext, direction: str, queries: list[str], *, year_
             ctx.log(f"{source} search failed: {type(res).__name__}: {res}", "warn")
             continue
         per_source[source] = per_source.get(source, 0) + len(res)
-        for rank, rec in enumerate(res):
-            if since and rec.pub_date and rec.pub_date < since:
-                continue
-            if year_from and rec.year and rec.year < year_from:
-                continue
-            pid = ctx.db.upsert_paper(rec)
-            cand = pool.get(pid)
-            if cand is None:
-                cand = pool[pid] = Candidate(pid, rec)
-            cand.rrf += 1.0 / (60 + rank)
-            cand.sources.add(source)
+        _absorb(ctx, pool, res, source, since=since, year_from=year_from)
     ctx.log(
         "Search results — " + ", ".join(f"{k}: {v}" for k, v in sorted(per_source.items())) + f" → {len(pool)} unique papers"
         if per_source else "No source returned results.",
         "info" if pool else "warn",
     )
+
+    matching: int | None = None
+    if use_scope:
+        matching, added = await _search_all_of(ctx, pool, scope_reading.groups(scope), since=since, year_from=year_from, deep=not since)
+        if matching is not None:
+            ctx.log(f"{matching:,} papers name every part of the topic in their title or abstract; {added} of them were not in the keyword results. "
+                    f"Pool: {len(pool)} papers.")
 
     # Too little came back for a real map: the queries were too strict for the engines (a misspelling
     # the planner missed, an unusual phrasing, a very narrow topic). Search again matching any word;
@@ -635,74 +848,147 @@ async def discover(ctx: RunContext, direction: str, queries: list[str], *, year_
             if isinstance(res, SourceUnavailable):
                 ctx.log(str(res), "warn")
             elif isinstance(res, list):
-                for rank, rec in enumerate(res):
-                    if year_from and rec.year and rec.year < year_from:
-                        continue
-                    pid = ctx.db.upsert_paper(rec)
-                    cand = pool.get(pid)
-                    if cand is None:
-                        cand = pool[pid] = Candidate(pid, rec)
-                    cand.rrf += 1.0 / (60 + rank)
-                    cand.sources.add(rec.source or "recovery")
+                _absorb(ctx, pool, res, "recovery", since=None, year_from=year_from)
         ctx.log(f"Widened search → {len(pool)} unique papers.", "info" if pool else "warn")
     if src.oa_remaining_usd is not None and not config.load_settings().openalex_api_key and src.oa_remaining_usd < 0.02:
         ctx.log(f"OpenAlex free budget is nearly used up (${src.oa_remaining_usd:.3f} left today). A free key in Settings raises it to $1/day.", "warn")
 
-    # Papers found only through arXiv / S2 lack citation data and reference lists: resolve them in OpenAlex.
-    unresolved = [c for c in pool.values() if not (ctx.db.get_paper(c.paper_id) or {}).get("openalex_id")]
-    dois = [c.record.doi or (f"10.48550/arxiv.{c.record.arxiv_id}" if c.record.arxiv_id else "") for c in unresolved]
-    if any(dois):
-        try:
-            for rec in await src.oa_by_doi([d for d in dois if d]):
-                ctx.db.upsert_paper(rec)
-        except SourceUnavailable as exc:
-            ctx.log(str(exc), "warn")
-
-    candidates: list[Candidate] = []
-    for cand in pool.values():
-        if cand.paper_id in known:
-            continue
-        stored = ctx.db.get_paper(cand.paper_id)
-        if stored is None:  # merged into another record during resolution
-            continue
-        cand.record = ctx.db.to_record(stored)
-        candidates.append(cand)
+    await _resolve(ctx, list(pool.values()))
+    candidates = _stored(ctx, pool, known)
     if not candidates:
         return []
 
-    # Pre-rank: how well the paper matches the subject vocabulary, agreement between searches,
-    # momentum, and standing. Topical match leads so that famous but off-topic work cannot outrank it.
-    lex = query_builder.lexical_relevance(queries, [c.record for c in candidates])
-    rrf = _norm([c.rrf for c in candidates])
-    vel = _norm([math.log1p(c.record.velocity()) for c in candidates])
-    cit = _norm([math.log1p(c.record.citation_count) for c in candidates])
-    for c, x, r, v, k in zip(candidates, lex, rrf, vel, cit):
-        c.lexical = x
-        c.score = 0.40 * x + 0.30 * r + 0.18 * v + 0.12 * k
-    if not since:
+    def prerank(cands: list[Candidate]) -> None:
+        """How well the paper matches the subject vocabulary, agreement between searches, momentum and
+        standing. Topical match leads so that famous but off-topic work cannot outrank it."""
+        lex = query_builder.lexical_relevance(queries, [c.record for c in cands])
+        rrf = _norm([c.rrf for c in cands])
+        vel = _norm([math.log1p(c.record.velocity()) for c in cands])
+        cit = _norm([math.log1p(c.record.citation_count) for c in cands])
+        for c, x, r, v, k in zip(cands, lex, rrf, vel, cit):
+            c.lexical = x
+            c.score = 0.40 * x + 0.30 * r + 0.18 * v + 0.12 * k
+
+    prerank(candidates)
+    if not since and not use_scope:
         # Without a model to judge relevance, do not seed the map with papers that barely mention the subject.
         on_topic = [c for c in candidates if c.lexical >= 0.34]
         if len(on_topic) >= max(5, limit // 2):
             candidates = on_topic
     candidates.sort(key=lambda c: c.score, reverse=True)
 
-    shortlist = candidates[: min(len(candidates), max(limit * 3, 36), 84)]
-    if ctx.llm.ready():
-        ctx.log(f"Triaging {len(shortlist)} abstracts against the research direction…")
-        await _triage(ctx, direction, shortlist)
-        triaged = [c for c in shortlist if c.relevance is not None]
-        ctx.db.mark_seen(ctx.wid, [(c.paper_id, c.relevance) for c in triaged])
-        if triaged:
-            vel = _norm([math.log1p(c.record.velocity()) for c in triaged])
-            rrf = _norm([c.rrf for c in triaged])
-            for c, v, r in zip(triaged, vel, rrf):
-                c.score = 0.62 * (c.relevance or 0.0) + 0.23 * v + 0.15 * r
-            floor = 0.5 if since else 0.4
-            kept = [c for c in triaged if (c.relevance or 0.0) >= floor]
-            kept.sort(key=lambda c: c.score, reverse=True)
-            ctx.log(f"{len(kept)} of {len(triaged)} papers judged relevant (score ≥ {int(floor * 10)}/10).")
-            return kept[:limit]
-    return shortlist[:limit]
+    if not use_scope:
+        shortlist = candidates[: min(len(candidates), max(limit * 3, 36), 84)]
+        if ctx.llm.ready():
+            ctx.log(f"Triaging {len(shortlist)} abstracts against the research direction…")
+            await _triage(ctx, direction, shortlist)
+            triaged = [c for c in shortlist if c.relevance is not None]
+            ctx.db.mark_seen(ctx.wid, [(c.paper_id, c.relevance) for c in triaged])
+            if triaged:
+                vel = _norm([math.log1p(c.record.velocity()) for c in triaged])
+                rrf = _norm([c.rrf for c in triaged])
+                for c, v, r in zip(triaged, vel, rrf):
+                    c.score = 0.62 * (c.relevance or 0.0) + 0.23 * v + 0.15 * r
+                floor = 0.5 if since else 0.4
+                kept = [c for c in triaged if (c.relevance or 0.0) >= floor]
+                kept.sort(key=lambda c: c.score, reverse=True)
+                ctx.log(f"{len(kept)} of {len(triaged)} papers judged relevant (score ≥ {int(floor * 10)}/10).")
+                return kept[:limit]
+        return shortlist[:limit]
+
+    # ── With a reading of the direction: judge part by part, then search again with the papers' own words ──
+    assert scope is not None
+    cap = 96 if since else 300
+    shortlist = candidates[:cap]
+    ctx.log(f"Judging {len(shortlist)} abstracts against each part of the topic…")
+    await _triage(ctx, direction, shortlist, scope)
+    judged = [c for c in shortlist if c.relevance is not None]
+    rounds = [{"found": len(pool), "judged": len(judged), "on_topic": sum(1 for c in judged if c.tier == "core"), "new_terms": []}]
+    unread = max(0, len(candidates) - len(shortlist))
+
+    for _ in range(2):
+        core = [c for c in judged if c.tier == "core"]
+        if since or len(core) < 5:
+            break
+        learned = await _more_terms(ctx, scope, sorted(core, key=lambda c: -(c.relevance or 0)))
+        if not learned:
+            break
+        base_groups = scope_reading.groups(scope)
+        req_index = [i for i, p in enumerate(scope["parts"]) if p.get("required")]
+        before = set(pool)
+        for part_no, terms in learned.items():
+            scope["parts"][part_no]["terms"] = scope["parts"][part_no]["terms"] + terms
+            if part_no in req_index:
+                # Papers that use one of the new words for this part, and a known word for every other part.
+                delta = [terms if i == part_no else g for i, g in zip(req_index, base_groups)]
+                await _search_all_of(ctx, pool, delta, since=None, year_from=year_from, deep=False)
+        fresh_ids = set(pool) - before
+        new_words = [t for terms in learned.values() for t in terms]
+        if not fresh_ids:
+            rounds.append({"found": 0, "judged": 0, "on_topic": 0, "new_terms": new_words})
+            break
+        fresh_pool = {pid: pool[pid] for pid in fresh_ids}
+        await _resolve(ctx, list(fresh_pool.values()))
+        fresh = _stored(ctx, fresh_pool, known | {c.paper_id for c in judged})
+        prerank(fresh)
+        fresh.sort(key=lambda c: c.score, reverse=True)
+        unread += max(0, len(fresh) - 150)
+        fresh = fresh[:150]
+        await _triage(ctx, direction, fresh, scope)
+        fresh_judged = [c for c in fresh if c.relevance is not None]
+        gained = sum(1 for c in fresh_judged if c.tier == "core")
+        judged += fresh_judged
+        rounds.append({"found": len(fresh_ids), "judged": len(fresh_judged), "on_topic": gained, "new_terms": new_words})
+        ctx.log(f"Searched again with the papers' own words ({', '.join(new_words[:8])}): {len(fresh_ids)} more papers, {gained} on topic.")
+        if gained < 0.1 * max(1, len(core) + gained):
+            break  # a round that adds under a tenth: the search has stopped finding the topic's papers
+
+    ctx.db.mark_seen(ctx.wid, [(c.paper_id, c.relevance) for c in judged])
+    vel = _norm([math.log1p(c.record.velocity()) for c in judged])
+    rrf = _norm([c.rrf for c in judged])
+    for c, v, r in zip(judged, vel, rrf):
+        c.score = 0.62 * (c.relevance or 0.0) + 0.23 * v + 0.15 * r
+    core = sorted((c for c in judged if c.tier == "core"), key=lambda c: c.score, reverse=True)
+    adjacent = sorted((c for c in judged if c.tier == "adjacent"), key=lambda c: c.score, reverse=True)
+    for c in adjacent:
+        c.reason = f"adjacent, not about {', '.join(c.missing)}" + (f": {c.reason}" if c.reason else "")
+
+    final_groups = scope_reading.groups(scope)
+    if len(rounds) > 1 and not since:
+        try:  # the size of the topic under the final vocabulary
+            matching = (await src.oa_all_of(final_groups, 1, year_from=year_from))[0] or matching
+        except SourceUnavailable:
+            pass
+    warnings: list[str] = []
+    if scope.get("restored"):
+        warnings.append("The model's reading left out " + ", ".join(f"“{w}”" for w in scope["restored"]) + ". It was put back as a required part.")
+    if scope.get("ambiguity"):
+        warnings.append(scope["ambiguity"])
+    kept = core[:limit]
+    widened = False
+    if not since and len(core) < min(8, max(5, limit // 2)) and adjacent:
+        # Too few papers are about every part for a map. Say so, and fill it with the nearest neighbours, marked as such.
+        need = max(8, limit // 2) - len(core)
+        kept = core + adjacent[:need]
+        adjacent = adjacent[need:]
+        widened = True
+        most = Counter(name for c in kept if c.tier == "adjacent" for name in c.missing).most_common(1)
+        warnings.append(f"Only {len(core)} papers found are about every part of the topic. The map was filled with {len(kept) - len(core)} "
+                        f"adjacent papers" + (f", most of them not about {most[0][0]}" if most else "") + ". They are marked as adjacent.")
+    if unread:
+        warnings.append(f"{unread} lower-ranked search results were not read.")
+    texts = [f"{c.record.title} {c.record.abstract or ''}" for c in core]
+    check = {
+        "matching": matching, "found": len(pool), "judged": len(judged), "on_topic": len(core), "adjacent": len(adjacent) + (len(kept) - len(core) if widened else 0),
+        "rounds": rounds, "parts": scope_reading.lexical_share(scope, texts) if texts else [], "warnings": warnings, "widened": widened,
+        "queries": queries, "at": date.today().isoformat(),
+    }
+    ctx.notes["search"] = {"check": check, "scope": scope, "extras": [] if since else core[limit:], "adjacent": adjacent}
+    ctx.log(f"{len(core)} of {len(judged)} papers are about every part of the topic; {check['adjacent']} are adjacent"
+            + (f"; {matching:,} papers name every part." if matching is not None else "."), "success" if core else "warn")
+    for line in warnings:
+        ctx.log(line, "warn")
+    return kept
 
 
 def incremental_since(last_run_at: str | None) -> str:

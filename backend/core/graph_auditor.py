@@ -20,7 +20,7 @@ from collections import Counter, defaultdict
 
 import networkx as nx
 
-from . import query_builder
+from . import discovery, query_builder
 from .db import now_iso
 from .discovery import SourceUnavailable
 from .llm_client import LLMError
@@ -42,7 +42,7 @@ async def expand_graph(ctx: RunContext, max_nodes: int, *, since: str | None = N
     papers = db.workspace_papers(wid, include_hidden=True)
     by_oa = _oa_index(papers)
     seeds = [p for p in papers if p["role"] in ("seed", "manual") and p.get("openalex_id")]
-    stats = {"added_refs": 0, "added_citers": 0, "added_hubs": 0}
+    stats = {"added_refs": 0, "added_citers": 0, "added_hubs": 0, "set_aside": 0}
     if not seeds:
         ctx.log("No seed has an OpenAlex record yet, so the citation graph cannot be expanded.", "warn")
         return stats
@@ -50,7 +50,9 @@ async def expand_graph(ctx: RunContext, max_nodes: int, *, since: str | None = N
     room = max(0, max_nodes - sum(1 for p in papers if not p["hidden"]))
     is_new = since is not None
 
-    queries = (db.get_workspace(wid) or {}).get("queries") or []
+    workspace = db.get_workspace(wid) or {}
+    queries = workspace.get("queries") or []
+    scope = (workspace.get("config") or {}).get("scope") or None
 
     def on_topic(records: list[PaperRecord]) -> list[PaperRecord]:
         """Drop ubiquitous utility papers (an optimiser, an image-quality metric) that everything cites
@@ -97,9 +99,25 @@ async def expand_graph(ctx: RunContext, max_nodes: int, *, since: str | None = N
         shared = [(oa, n) for oa, n in ref_counts.most_common() if oa not in by_oa and n >= (1 if len(seeds) <= 6 else 2)]
 
         citer_quota = min(room, 20) if since else room // 2  # an update adds the strongest newcomers, not every citer
-        for _, rec, overlap in ranked[:citer_quota]:
+        picked = ranked[:citer_quota]
+        verdicts: dict[str, discovery.Candidate] = {}
+        if scope and ctx.llm.ready() and picked:
+            # Citing the map's papers is not being about its topic. Where the direction was read into
+            # parts, a citing paper enters only when it is about every required part.
+            shortlist = ranked[: citer_quota * 2]
+            judged = [discovery.Candidate(db.upsert_paper(rec), rec) for _, rec, _ in shortlist]
+            await discovery._triage(ctx, workspace.get("query", ""), judged, scope)
+            verdicts = {c.record.openalex_id: c for c in judged if c.relevance is not None and c.record.openalex_id}
+            if verdicts:
+                db.mark_seen(wid, [(c.paper_id, c.relevance) for c in verdicts.values()])
+                picked = [item for item in shortlist if item[1].openalex_id not in verdicts or verdicts[item[1].openalex_id].tier == "core"][:citer_quota]
+                stats["set_aside"] = sum(1 for c in verdicts.values() if c.tier != "core")
+        for _, rec, overlap in picked:
             if add(rec, f"cites {overlap} seed paper{'s' if overlap != 1 else ''}"):
                 stats["added_citers"] += 1
+                verdict = verdicts.get(rec.openalex_id)
+                if verdict:
+                    db.set_wp(wid, by_oa[rec.openalex_id], relevance=verdict.relevance, relevance_reason=verdict.reason)
         ref_quota = max(0, room - stats["added_citers"])
         if shared and ref_quota:
             wanted = dict(shared[: int(ref_quota * 0.8) or ref_quota])

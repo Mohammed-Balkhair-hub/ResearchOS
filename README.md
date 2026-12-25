@@ -110,6 +110,15 @@ OpenAlex and arXiv match every word of a query literally, so one misspelling or 
 - if strict matching still finds too little, the search widens to any-word matching, ranked by relevance;
 - papers are ranked by how well they match the subject vocabulary first, so famous but off-topic work cannot lead.
 
+### Searching for the whole topic, and only the topic
+
+A direction has parts: a method, the object it is applied to, a setting. A search that drops one part returns the neighbouring field, and nothing in the result says so. With an AI key the direction is therefore read before it is searched ([`scope.py`](backend/core/scope.py)):
+
+- **The reading.** The model splits the direction into two to four parts, lists the terms the literature uses for each, and names the neighbouring topics it will leave out. The code then checks the reading: a distinctive word of your direction that appears in no part was generalised away, and gets a part of its own.
+- **Recall.** Every query names every required part, each time with different terms. A combined search then fetches the papers whose title or abstract uses a term from *every* part, the most cited and the newest, and reports how many such papers exist. The search repeats with the words the on-topic papers themselves use, and stops when a round adds under a tenth.
+- **Precision.** Each abstract is judged part by part. A paper that misses a required part is adjacent, whatever its score or fame, and does not seed the map. Papers that cite the map enter only when they pass the same judgement.
+- **The check.** *Scope* on the map shows the reading, the terms searched, how many papers name every part, how many were read and how many are on topic. If the reading is not what you meant, say what to include or leave out in the note under the topic when you make the workspace.
+
 ### Finding what is open: the frontier scan
 
 A broad map only shows what its seed search surfaced, and an abstract mostly says what *earlier* work could not do, which is that paper's motivation and usually the thing it then solves. "Gaps" read off either are often already closed. The frontier scan ([`frontier.py`](backend/core/frontier.py)) goes deeper, one sub-problem at a time:
@@ -301,6 +310,7 @@ backend/
     llm_client.py         Gemini / OpenAI / Anthropic / OpenRouter: tiers, JSON validation, cache, cost, budget
     discovery.py          source clients, rank fusion, velocity ranking, triage
     query_builder.py      plain-language direction → search queries
+    scope.py              the direction read into parts before it is searched
     graph_auditor.py      graph expansion, PageRank, clustering, citation sentences, stance audit
     pdf_extractor.py      PDF download, Markdown, chunking, matrix extraction
     pdf_worker.py         parses one PDF in a child process, so a slow PDF cannot block the app
@@ -335,6 +345,7 @@ docs/                     the download page (GitHub Pages)
 - The reading room's guide reads up to the reference list, so appendices are not marked, and a very long paper is marked only in its first part. A scanned PDF can be read and drawn on but has no text to highlight or mark. The pen draws strokes of one width each; it does not vary with pressure.
 - Marks made in ResearchOS are written into the PDF only when you download it. Annotations already inside a PDF are shown as part of the page and cannot be edited.
 - Zotero sync runs when you ask for it and when you open a paper; Zotero cannot notify the app. Notes travel one way, to Zotero. Annotate the file named “PDF (ResearchOS)”: annotations on another copy of the paper in your library are not brought back. Do not use Zotero's *Import Annotations* on these PDFs, or the marks made here are copied into Zotero's own.
+- No search finds everything. *Scope* says how many papers name every part of the topic and how many of them were read; a paper that describes the topic in words nobody else uses, or that no index lists, is still missed. Maps made before this, or without an AI key, are searched by keywords only.
 - Model output is not ground truth. The app shows its evidence (quotes, queries, papers read) so that you can check it.
 
 ## Citing

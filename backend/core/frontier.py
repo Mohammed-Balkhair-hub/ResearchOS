@@ -128,6 +128,15 @@ def anchors_of(db: Database, wid: str) -> list[str]:
     usable = lambda t: len(t) > 1 and t not in query_builder.STOPWORDS and t not in _GENERIC  # noqa: E731
     terms = [t for t in dict.fromkeys(query_builder.tokenize(source)) if usable(t)]
     docs = [set(query_builder.tokenize(f"{p['title']} {p['abstract'] or ''}")) for p in db.workspace_papers(wid)]
+    # Where the direction was read into parts, the reading names the words of the field itself. The
+    # most common word of the first query is often a method word ("generative") that every field shares,
+    # and a sub-problem tied to it is still counted across all of science.
+    named = [w for w in ((ws.get("config") or {}).get("scope") or {}).get("field_words") or [] if isinstance(w, str) and usable(w)]
+    if named and docs:
+        used = lambda t: sum(1 for d in docs if t in d or t + "s" in d) / len(docs)  # noqa: E731
+        kept = sorted((w for w in named if used(w) >= 0.15), key=lambda w: -used(w))[:3]
+        if kept:
+            return kept
     anchors = terms[:1]
     if docs:
         share = lambda t: sum(1 for d in docs if t in d or t + "s" in d) / len(docs)  # noqa: E731
@@ -141,6 +150,12 @@ def anchors_of(db: Database, wid: str) -> list[str]:
                         counts[t] = counts.get(t, 0) + 1
             anchors = [t for t, c in sorted(counts.items(), key=lambda kv: -kv[1])[:1] if c / len(docs) >= 0.5]
     return anchors
+
+
+def _from_reading(db: Database, wid: str) -> bool:
+    """Whether the field's words come from a reading of the direction (and not from a merge, where each word is a different field)."""
+    cfg = (db.get_workspace(wid) or {}).get("config") or {}
+    return bool((cfg.get("scope") or {}).get("field_words")) and not cfg.get("anchors")
 
 
 def nearest_anchors(anchors: list[str], texts: list[str]) -> list[str]:
@@ -237,7 +252,11 @@ async def deep_dive(ctx: RunContext, sub: dict) -> list[tuple[str, PaperRecord]]
     core, alts = sub["core_query"], sub["alt_queries"]
     recent_from = (date.today() - timedelta(days=540)).isoformat()
     budget_ok = bool(config.load_settings().openalex_api_key) or src.oa_remaining_usd is None or src.oa_remaining_usd > 0.02
-    tasks = [src.oa_year_counts(core), src.oa_search(core, 25), src.arxiv_search(core, 20)]
+    # Where the direction was read into parts, the field goes by several words; count within any of them.
+    field = field_anchors(ctx) if _from_reading(db, ctx.wid) else []
+    any_of = field if len(field) > 1 else None
+    count = (lambda q: src.oa_year_counts(q, any_of)) if any_of else src.oa_year_counts
+    tasks = [count(core), src.oa_search(core, 25), src.arxiv_search(core, 20)]
     if budget_ok:
         tasks.append(src.oa_search(core, 25, from_date=recent_from))  # what the last 18 months added
     tasks += [src.arxiv_search(q, 12) for q in alts[:1]]
@@ -253,7 +272,7 @@ async def deep_dive(ctx: RunContext, sub: dict) -> list[tuple[str, PaperRecord]]
         # field is empty: measure with the alternative vocabulary instead before drawing conclusions.
         for alt in alts:
             try:
-                alt_total, alt_years = await src.oa_year_counts(alt)
+                alt_total, alt_years = await count(alt)
             except SourceUnavailable:
                 break
             if alt_total >= 5:

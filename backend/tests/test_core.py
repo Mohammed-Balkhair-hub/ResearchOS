@@ -23,7 +23,7 @@ sys.path.insert(0, str(BACKEND / "tests"))
 _tmp = tempfile.mkdtemp(prefix="researchos-test-")
 os.environ["RESEARCHOS_DATA_DIR"] = _tmp
 
-from core import config, frontier, frontier_view, graph_auditor, ideas, merge, pairing, pdf_extractor, pipeline, query_builder, reader, study, watch, zotero  # noqa: E402
+from core import config, discovery, frontier, frontier_view, graph_auditor, ideas, merge, pairing, pdf_extractor, pipeline, query_builder, reader, scope, study, watch, zotero  # noqa: E402
 from core.db import Database  # noqa: E402
 from core.llm_client import LLMClient, LLMError, _Reply, extract_json  # noqa: E402
 from core.runtime import RunContext  # noqa: E402
@@ -349,6 +349,7 @@ class FakeSources:
         self.http = None
         self.search_calls = 0
         self.queries_seen: list[str] = []
+        self.all_of_seen: list[list[list[str]]] = []
         self.arxiv_enabled = False
         self.corpus: dict[str, PaperRecord] = {}
         for group, topic in enumerate(("sparse autoencoders interpretability", "circuit discovery attribution")):
@@ -396,8 +397,22 @@ class FakeSources:
     async def s2_citation_contexts(self, *a, **k):
         return []
 
-    async def oa_year_counts(self, query):
+    def _all_of(self, groups):
+        return [r for r in self.corpus.values() if all(scope.mentions(f"{r.title} {r.abstract}", g) for g in groups)]
+
+    async def oa_all_of(self, groups, per_page=200, sort="cited_by_count:desc", from_date=None, year_from=None, page=1):
+        self.all_of_seen.append(groups)
+        hits = [r for r in self._all_of(groups) if not from_date or r.pub_date >= from_date]
+        return len(hits), hits[(page - 1) * per_page : page * per_page]
+
+    async def arxiv_all_of(self, groups, max_results=60, newest_first=False):
+        return self._all_of(groups)[:max_results] if self.arxiv_enabled else []
+
+    async def oa_year_counts(self, query, any_of=None):
         hits = self._match(query, False)
+        if any_of:
+            words = [w for w in query_builder.tokenize(query) if w not in any_of]
+            hits = [r for r in self._match(" ".join(words), False) if scope.mentions(f"{r.title} {r.abstract}", list(any_of))]
         by_year: dict[int, int] = {}
         for r in hits:
             by_year[r.year] = by_year.get(r.year, 0) + 1
@@ -1911,6 +1926,165 @@ def _nvs_corpus() -> list[PaperRecord]:
                     citation_count=100 + i, counts_by_year={2025: 40, 2026: 50}, refs=[f"W5{j}" for j in range(i)], source="openalex")
         for i, t in enumerate(titles)
     ]
+
+
+# ───────────────────────────── Reading a direction before searching it ─────────────────────────────
+
+
+def _reading(parts, **extra):
+    return scope.LLMScope.model_validate({"reading": "Deep generative models of alloys.", "parts": parts, **extra})
+
+
+def test_a_direction_is_read_into_parts_and_no_word_of_it_is_generalised_away():
+    direction = "Generative Nano-Structural Alloy Modeling"
+    assert scope.distinctive_words(direction) == ["generative", "structural", "alloy"]  # "modeling" is activity, "nano" a fragment
+
+    # The failure this guards against: the model reads "nano-structural alloy" as "alloy" and the word is never searched.
+    loose = scope.normalise(direction, _reading([
+        {"name": "generative models", "words": ["generative"], "terms": ["generative model", "GAN", "diffusion model"]},
+        {"name": "alloy modeling", "words": ["nano-structural", "alloy", "modeling"], "terms": ["alloy design", "metallic alloy", "materials modeling"]},
+    ]))
+    assert loose["restored"] == ["structural"]
+    put_back = loose["parts"][-1]
+    assert put_back["required"] and put_back["terms"] == ["structural"]
+    queries = scope.queries(loose)
+    assert queries and all("structural" in q for q in queries)  # every query names every required part
+    assert all(any(t in q for t in ("generative model", "gan", "diffusion model")) for q in queries)
+
+    # A careful reading keeps the word, in the sense the discipline gives it, and nothing has to be added.
+    careful = scope.normalise(direction, _reading([
+        {"name": "generative models", "words": ["generative"], "terms": ["generative model", "GAN", "diffusion model"]},
+        {"name": "microstructure", "words": ["nano-structural"], "terms": ["microstructure", "structural model", "grain boundary", "precipitate"]},
+        {"name": "alloys", "words": ["alloy", "modeling"], "terms": ["alloy", "metallic material"]},
+    ], field_words=["alloy", "Metallic", "model"], angles=["GAN grain boundary generation"]))
+    assert careful["restored"] == [] and [p["name"] for p in careful["parts"]] == ["generative models", "microstructure", "alloys"]
+    assert careful["field_words"] == ["alloy", "metallic"]  # "model" names an activity, not a field
+    # An angle that leaves a part out is completed, not sent as it is.
+    assert any(q.startswith("gan grain boundary generation") and "alloy" in q for q in scope.queries(careful))
+    assert scope.boolean(scope.groups(careful)[:2]) == '("generative model" OR gan OR "diffusion model") AND (microstructure OR "structural model" OR "grain boundary" OR precipitate)'
+
+    # A word named by a part but searched only under other words is searched as itself too.
+    named = scope.normalise("causal representation learning", _reading([
+        {"name": "causal structure", "words": ["causal"], "terms": ["structural equation model", "interventions"]},
+        {"name": "representation learning", "words": ["representation"], "terms": ["representation learning", "latent variables"]},
+    ]))
+    assert named["restored"] == [] and named["parts"][0]["terms"][0] == "causal"
+
+    # Matching tolerates word forms and keeps phrases in order.
+    assert scope.mentions("Generating Grain Boundaries with a GAN", ["grain boundary"])
+    assert not scope.mentions("A boundary drawn around each grain", ["grain boundary"])
+    assert scope.mentions("Structural uncertainty in alloys", ["structure"]) and not scope.mentions("A modern approach", ["model"])
+
+
+def _alloy_corpus(sources):
+    """A field with a neighbour that shares two of its three parts, the way the real literature does."""
+    sources.corpus.clear()
+
+    def paper(n, title, abstract, refs=(), cites=50):
+        sources.corpus[f"W{n}"] = PaperRecord(title=title, abstract=abstract, year=2024, pub_date="2024-05-01", openalex_id=f"W{n}", doi=f"10.1/g{n}",
+                                             authors=[f"Author{n} Surname{n}"], citation_count=cites, counts_by_year={2025: 10, 2026: 12}, refs=list(refs), source="openalex")
+
+    structural = [f"W{n}" for n in range(1, 13)]
+    for n in range(1, 13):  # the topic itself, in the direction's own words
+        paper(n, f"Generative adversarial network for structural models of metallic alloys, study {n} with a long title",
+              "We train a generative model that produces structural models of alloy grains and precipitates that honour the micrographs.",
+              refs=structural[max(0, n - 5):n - 1], cites=60 - n)
+    for n in range(21, 27):  # the topic, called something else: reachable only through the field's own vocabulary
+        paper(n, f"Diffusion model for grain boundary generation in alloys, study {n} with a long title",
+              "A diffusion model samples the grain boundaries and precipitates of an alloy that are consistent with microscopy.",
+              refs=structural[:4])
+    for n in range(41, 71):  # the neighbour: generative, about alloys, and not about their structure. It cites the topic's papers heavily.
+        paper(n, f"Generative model of compositions for alloy design, study {n} with a long title",
+              "A generative model of chemical compositions and target properties for alloy design.",
+              refs=structural[:6], cites=400 - n)
+    for n in range(81, 85):  # shares one word and nothing else
+        paper(n, f"Acceptance of generative tools in education, study {n} with a long title", "A survey of students on generative tools.", cites=900)
+
+
+def test_a_search_keeps_every_part_of_the_direction_and_judges_each_paper_against_all_of_them(db):
+    config.reset_cache()
+    config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
+    llm, sources = FakeLLM(db), FakeSources()
+    _alloy_corpus(sources)
+    # The model reads the direction the way it did in the real run this test comes from: "structural" is gone.
+    llm.scope_answer = {
+        "reading": "Deep generative models that produce models of alloys.", "ambiguity": "", "field_words": ["alloy", "generative", "metallic"],
+        "out_of_scope": ["polymer design"], "angles": [],
+        "parts": [{"name": "generative models", "words": ["generative"], "terms": ["generative", "diffusion model"], "required": True},
+                  {"name": "alloy modeling", "words": ["nano-structural", "alloy"], "terms": ["alloy", "metallic"], "required": True}],
+    }
+    # What the papers found call the part the code put back.
+    llm.more_terms = [{"n": 3, "terms": ["grains", "invented term nobody uses"]}]
+    wid = db.create_workspace("alloys", "Generative Nano-Structural Alloy Modeling", "", {"max_seeds": 10, "max_nodes": 40})
+    ctx, _ = _ctx(db, llm, sources, wid, "build")
+    asyncio.run(pipeline.run_build(ctx, {"skip_audit": True}))
+
+    ws = db.get_workspace(wid)
+    reading, check = ws["config"]["scope"], ws["config"]["search_check"]
+    assert reading["restored"] == ["structural"] and any("left out “structural”" in w for w in check["warnings"])
+    assert all("structural" in q for q in ws["queries"])
+    # The second round searched with a word learned from the papers, and only with one they really use.
+    assert reading["parts"][2]["terms"] == ["structural", "grains"]
+    assert len(check["rounds"]) == 2 and check["rounds"][1]["new_terms"] == ["grains"] and check["rounds"][1]["on_topic"] == 6
+
+    papers = {p["openalex_id"]: p for p in db.workspace_papers(wid)}
+    on_topic = {f"W{n}" for n in [*range(1, 13), *range(21, 27)]}
+    assert on_topic <= set(papers)  # recall: all eighteen, including the six that never say "structural"
+    assert check["on_topic"] == 18 and check["in_map"] == 18 and check["left_out"] == 0 and check["matching"] == 18
+    seeds = [p for p in papers.values() if p["role"] == "seed"]
+    assert len(seeds) == 10 and all(p["openalex_id"] in on_topic for p in seeds)  # precision: no neighbour seeds the map
+    # Thirty papers of the neighbouring field cite the topic's papers, and four more share a word with it. None is in the map:
+    # no query fetched them, and citing the topic's papers did not let them in.
+    assert not any(41 <= int(oa[1:]) <= 84 for oa in papers)
+    assert any("citing papers were set aside" in e["message"] for e in db.events(wid))
+    assert [p["name"] for p in check["parts"]] == ["generative models", "alloy modeling", "structural"]
+
+    # A sub-problem is counted inside the field's words, whichever of them a paper uses, and "generative" is not one of them.
+    assert reading["field_words"] == ["alloy", "metallic"]  # "generative" is a method every field shares
+    assert frontier.anchors_of(db, wid) == ["alloy", "metallic"]
+
+
+def test_too_few_papers_on_every_part_fills_the_map_with_neighbours_and_says_so(db):
+    config.reset_cache()
+    config.update_settings({"run_budget_usd": 0, "max_pdf_papers": 0})
+    llm, sources = FakeLLM(db), FakeSources()
+    _alloy_corpus(sources)
+    for oa in [f"W{n}" for n in [*range(4, 13), *range(21, 27)]]:  # only three papers on the whole topic exist
+        del sources.corpus[oa]
+    llm.scope_answer = {
+        "reading": "Generative models of the microstructure of alloys.", "ambiguity": "Read “structural” as the microstructure of the material, not structural engineering.",
+        "field_words": ["alloy"], "out_of_scope": [], "angles": [],
+        "parts": [{"name": "generative models", "words": ["generative"], "terms": ["generative"], "required": True},
+                  {"name": "microstructure", "words": ["nano-structural"], "terms": ["structural", "grain"], "required": True},
+                  {"name": "alloys", "words": ["alloy"], "terms": ["alloy"], "required": True}],
+    }
+    wid = db.create_workspace("alloys", "Generative Nano-Structural Alloy Modeling", "", {"max_seeds": 10, "max_nodes": 40})
+    ctx, _ = _ctx(db, llm, sources, wid, "build")
+    asyncio.run(pipeline.run_build(ctx, {"skip_audit": True}))
+    check = db.get_workspace(wid)["config"]["search_check"]
+    assert check["on_topic"] == 3 and check["widened"]
+    assert any(w.startswith("Only 3 papers found are about every part") and "not about microstructure" in w for w in check["warnings"])
+    assert any("structural engineering" in w for w in check["warnings"])  # the two readings of the word are put in front of the reader
+    seeds = [p for p in db.workspace_papers(wid) if p["role"] == "seed"]
+    assert len(seeds) == 8 and sum(p["added_reason"].startswith("adjacent") for p in seeds) == 5
+
+
+def test_the_combined_search_and_the_field_count_are_sent_as_the_engines_expect():
+    sources = discovery.Sources()
+    sent: list[dict] = []
+
+    async def capture(params):
+        sent.append(params)
+        return {"meta": {"count": 7}, "results": [], "group_by": [{"key": "2025", "count": 7}]}
+
+    sources._oa = capture
+    groups = [["generative model", "gan"], ["grain boundary", "microstructure"]]
+    assert asyncio.run(sources.oa_all_of(groups, year_from=2020)) == (7, [])
+    assert sent[0]["filter"] == 'title_and_abstract.search:("generative model" OR gan) AND ("grain boundary" OR microstructure),from_publication_date:2020-01-01'
+    # A sub-problem's size: its own words, inside any of the field's words. The field word it was given is not required twice.
+    assert asyncio.run(sources.oa_year_counts("grain-growth generative adversarial alloy", ["alloy", "metallic"])) == (7, {2025: 7})
+    assert sent[1]["filter"] == "title_and_abstract.search:(grain-growth AND generative AND adversarial) AND (alloy OR metallic)"
+    asyncio.run(sources.aclose())
 
 
 def test_request_wording_is_removed_but_subject_terms_are_kept():

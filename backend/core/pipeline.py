@@ -13,6 +13,7 @@ from __future__ import annotations
 from datetime import date
 
 from . import discovery, frontier, frontier_view, graph_auditor, ideas, merge, pdf_extractor, study, synthesis_agents, watch
+from . import scope as scope_reading
 from .db import now_iso
 from .llm_client import LLMError
 from .runtime import RunContext
@@ -121,13 +122,20 @@ async def run_build(ctx: RunContext, options: dict) -> DeltaReport:
     if not ctx.llm.ready():
         ctx.log("No LLM configured: mapping with search ranking only (no triage, matrix, or stance verdicts). Add a key in Settings to enable them.", "warn")
 
-    ctx.progress("Planning the search", 0.03)
-    queries = await discovery.plan_queries(ctx, ws["query"], ws.get("description") or "")
+    ctx.progress("Reading the topic", 0.02)
+    scope = await scope_reading.read(ctx, ws["query"], ws.get("description") or "")
+    if scope:
+        ctx.log(scope_reading.describe(scope))
+        if scope["out_of_scope"]:
+            ctx.log("Left out as neighbouring topics: " + "; ".join(scope["out_of_scope"]))
+
+    ctx.progress("Planning the search", 0.04)
+    queries = await discovery.plan_queries(ctx, ws["query"], ws.get("description") or "", scope)
     db.update_workspace(wid, queries=queries)
     ctx.log("Search queries: " + " · ".join(queries))
 
     ctx.progress("Searching OpenAlex, arXiv and Semantic Scholar", 0.08)
-    candidates = await discovery.discover(ctx, ws["query"], queries, year_from=cfg.year_from, limit=cfg.max_seeds)
+    candidates = await discovery.discover(ctx, ws["query"], queries, year_from=cfg.year_from, limit=cfg.max_seeds, scope=scope)
     if not candidates:
         if ctx.sources.oa_disabled:
             raise PipelineError(
@@ -143,6 +151,32 @@ async def run_build(ctx: RunContext, options: dict) -> DeltaReport:
         db.add_to_workspace(wid, c.paper_id, "seed", ctx.run_id, False, c.reason or "matched the search")
         db.set_wp(wid, c.paper_id, relevance=c.relevance, relevance_reason=c.reason, score=c.score)
     ctx.log(f"{len(candidates)} seed papers selected.", "success")
+
+    # Everything else the search judged to be on topic belongs in the map too. Seeds are the papers the
+    # graph is grown from and the matrix is extracted for; the rest are there so that nothing found is lost.
+    found = ctx.notes.get("search") or {}
+    if scope:
+        check = found.get("check") or {}
+        extras = found.get("extras") or []
+        room = max(0, cfg.max_nodes * 2 // 3 - len(candidates))  # the rest is for what the topic's papers build on
+        for c in extras[:room]:
+            db.add_to_workspace(wid, c.paper_id, "neighbor", ctx.run_id, False, "on topic: " + (c.reason or "about every part of the direction"))
+            db.set_wp(wid, c.paper_id, relevance=c.relevance, relevance_reason=c.reason, score=c.score)
+        near = (found.get("adjacent") or [])[: max(3, cfg.max_seeds // 5)]
+        for c in near:
+            db.add_to_workspace(wid, c.paper_id, "neighbor", ctx.run_id, False, c.reason)
+            db.set_wp(wid, c.paper_id, relevance=c.relevance, relevance_reason=c.reason, score=c.score)
+        check["in_map"] = len(candidates) + min(room, len(extras))
+        check["left_out"] = max(0, len(extras) - room)
+        if check["left_out"]:
+            line = (f"{check['left_out']} more on-topic papers did not fit in a map of {cfg.max_nodes} papers. The most relevant were kept. "
+                    "A broader search, chosen when the workspace is made, holds more.")
+            check.setdefault("warnings", []).append(line)
+            ctx.log(line, "warn")
+        elif extras:
+            ctx.log(f"{min(room, len(extras))} more on-topic papers added to the map.")
+        cfg.scope, cfg.search_check = found.get("scope") or scope, check
+        db.update_workspace(wid, config=cfg.model_dump())
     ctx.emit({"type": "graph_updated"})
 
     ctx.progress("Expanding the citation graph", 0.30)
@@ -151,6 +185,7 @@ async def run_build(ctx: RunContext, options: dict) -> DeltaReport:
     ctx.log(
         f"Graph: +{grown['added_citers']} citing papers, +{grown['added_refs']} shared references, "
         f"+{grown['added_hubs']} foundational hubs, {edges} citation links."
+        + (f" {grown['set_aside']} citing papers were set aside: not about every part of the topic." if grown.get("set_aside") else "")
     )
 
     ctx.progress("Ranking and clustering", 0.44)
@@ -195,7 +230,7 @@ async def run_update(ctx: RunContext, options: dict) -> DeltaReport:
     queries = ws.get("queries") or await discovery.plan_queries(ctx, ws["query"], ws.get("description") or "")
     ctx.log(f"Looking for papers published since {since} (last run {(ws.get('last_run_at') or 'never')[:10]}).")
     fresh = await discovery.discover(ctx, ws["query"], queries, year_from=cfg.year_from,
-                                     limit=max(8, cfg.max_seeds // 2), since=since, known=known)
+                                     limit=max(8, cfg.max_seeds // 2), since=since, known=known, scope=cfg.scope or None)
     for c in fresh:
         db.add_to_workspace(wid, c.paper_id, "seed", ctx.run_id, True, c.reason or "new and relevant")
         db.set_wp(wid, c.paper_id, relevance=c.relevance, relevance_reason=c.reason, score=c.score)

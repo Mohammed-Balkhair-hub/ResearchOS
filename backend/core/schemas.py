@@ -142,6 +142,9 @@ class WorkspaceConfig(BaseModel):
     # Set on a merged workspace: the field word of each workspace it was made from, so that the
     # frontier scan searches inside all of its fields instead of deriving a single word for them.
     anchors: list[str] = Field(default_factory=list)
+    # How the direction was read before it was searched (scope.py), and what the search then covered.
+    scope: dict = Field(default_factory=dict)
+    search_check: dict = Field(default_factory=dict)
 
     @field_validator("max_seeds")
     @classmethod
@@ -306,11 +309,26 @@ class LLMTriageItem(BaseModel):
     n: int = Field(description="The paper number from the prompt")
     score: int = Field(description="Relevance 0-10 to the research direction")
     reason: str = Field(default="", description="At most 12 words")
+    parts: list[int] = Field(default_factory=list, description="Numbers of the parts of the topic the paper is really about (only when parts are listed)")
 
     @field_validator("score", mode="before")
     @classmethod
     def _score(cls, v: object) -> int:
         return _clamp(v, 0, 10, 0)
+
+    @field_validator("parts", mode="before")
+    @classmethod
+    def _parts(cls, v: object) -> list[int]:
+        """Models write this as [1, 2], "1, 2", ["Part 1"] or null."""
+        if v is None:
+            return []
+        items = v if isinstance(v, (list, tuple)) else re.split(r"[,;\s]+", str(v))
+        out: list[int] = []
+        for item in items:
+            found = re.search(r"\d+", str(item))
+            if found and int(found.group()) not in out:
+                out.append(int(found.group()))
+        return out
 
 
 class LLMTriage(BaseModel):

@@ -12,6 +12,7 @@ import json
 import re
 from typing import AsyncIterator
 
+from core import query_builder, scope
 from core.llm_client import LLMClient, LLMContext, _Reply
 
 
@@ -22,6 +23,8 @@ class FakeLLM(LLMClient):
         super().__init__(db)
         self.calls = []
         self.prompts: dict[str, str] = {}  # purpose → the last prompt sent for it
+        self.scope_answer: dict | None = None  # a test's own reading of the direction, in place of the built-in one
+        self.more_terms: list[dict] = []  # what the model says the papers found call each part
 
     def ready(self) -> bool:
         return True
@@ -77,6 +80,26 @@ class FakeLLM(LLMClient):
             base = re.search(r"<direction>(.*?)</direction>", prompt, re.S)
             words = (base.group(1) if base else "research topic").split()
             return {"queries": [" ".join(words[:6])], "scope_note": "synthetic"}
+        if schema == "LLMScope":
+            if self.scope_answer is not None:
+                return self.scope_answer
+            # One part per subject word: crude, but every word of the direction is kept, as a careful reading would.
+            base = re.search(r"<direction>(.*?)</direction>", prompt, re.S)
+            words = [w for w in query_builder.keywords(base.group(1) if base else "research topic")[0] if len(w) > 2][:4]
+            return {"reading": "Synthetic reading of the direction.", "field_words": words[:1], "out_of_scope": [], "ambiguity": "", "angles": [],
+                    "parts": [{"name": w, "words": [w], "terms": [w], "required": True} for w in words]}
+        if schema == "LLMMoreTerms":
+            return {"parts": self.more_terms}
+        if schema == "LLMTriage" and "\nPart 1 (" in prompt:
+            # Judge part by part from the text, the way the real prompt asks.
+            parts = [(m.group(2) == "required", [t.strip() for t in m.group(3).split(";")])
+                     for m in re.finditer(r"^Part (\d+) \((required|optional)\): .*?\. Also called: (.*)$", prompt, flags=re.M)]
+            items = []
+            for m in re.finditer(r"^\[(\d+)\] (.*?)(?=^\[\d+\] |\Z)", prompt, flags=re.M | re.S):
+                about = [i + 1 for i, (_, terms) in enumerate(parts) if scope.mentions(m.group(2), terms)]
+                whole = all((i + 1) in about for i, (needed, _) in enumerate(parts) if needed)
+                items.append({"n": int(m.group(1)), "score": 9 if whole else 4, "reason": "synthetic verdict", "parts": about})
+            return {"items": items}
         if schema == "LLMTriage":
             return {"items": [{"n": n, "score": 9 - (n % 5), "reason": "synthetic relevance"} for n in nums]}
         if schema == "LLMClusterLabels":

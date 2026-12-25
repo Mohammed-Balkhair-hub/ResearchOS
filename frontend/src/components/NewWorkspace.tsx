@@ -12,15 +12,16 @@ const EXAMPLES = [
 ];
 
 const SEED_OPTIONS = [
-  { value: 15, label: 'Focused', hint: '15 seed papers' },
-  { value: 25, label: 'Balanced', hint: '25 seed papers' },
-  { value: 40, label: 'Broad', hint: '40 seed papers' },
+  { value: 15, nodes: 90, label: 'Focused', hint: 'up to 90 papers' },
+  { value: 25, nodes: 160, label: 'Balanced', hint: 'up to 160 papers' },
+  { value: 40, nodes: 300, label: 'Broad', hint: 'up to 300 papers' },
 ];
 
 /** First-run and "New workspace" composer: one research direction in, a literature map out. */
 export default function NewWorkspace({ onCancel, onCreated }: { onCancel?: () => void; onCreated: () => void }) {
   const { reloadWorkspaces, selectWorkspace, setTab, reportError } = useApp();
   const [query, setQuery] = useState('');
+  const [notes, setNotes] = useState('');
   const [yearFrom, setYearFrom] = useState('');
   const [seeds, setSeeds] = useState(25);
   const [busy, setBusy] = useState(false);
@@ -45,7 +46,8 @@ export default function NewWorkspace({ onCancel, onCreated }: { onCancel?: () =>
     try {
       const ws = await api.createWorkspace({
         query: direction,
-        config: { max_seeds: seeds, year_from: yearFrom ? Number(yearFrom) : null },
+        description: notes.trim(),
+        config: { max_seeds: seeds, max_nodes: SEED_OPTIONS.find((o) => o.value === seeds)?.nodes ?? 160, year_from: yearFrom ? Number(yearFrom) : null },
       });
       try {
         await api.startJob(ws.id, 'build');
@@ -105,6 +107,24 @@ export default function NewWorkspace({ onCancel, onCreated }: { onCancel?: () =>
                 </button>
               ))}
             </div>
+          </div>
+
+          <div>
+            <label htmlFor="nw-notes" className="field-label">
+              What to include or leave out <span className="font-normal text-ink-3">(optional)</span>
+            </label>
+            <textarea
+              id="nw-notes"
+              className="field min-h-[64px] resize-y"
+              placeholder="For example: transformers as in neural networks, not power electronics. Leave out surveys."
+              value={notes}
+              maxLength={600}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+            <p className="mt-1.5 text-[12px] leading-relaxed text-ink-3">
+              The topic is read into its parts before anything is searched, and a paper must be about every part. Say here what a word
+              means in your field if it could be read two ways. The reading is shown under Scope once the map is built.
+            </p>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-[1fr_11rem]">

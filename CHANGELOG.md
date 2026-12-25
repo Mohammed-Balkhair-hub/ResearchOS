@@ -6,6 +6,30 @@ All notable changes to ResearchOS are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A map is searched for the whole topic, and each paper is judged against every part of it.**
+  A direction used to be rewritten into keyword queries by a small model, which could replace a
+  specific word with a broader one; the map then covered the neighbouring field and nothing said so.
+  Now the direction is read into its parts first, with the terms the literature uses for each, and
+  the code puts back any distinctive word the reading dropped. Every query names every required
+  part. A combined search fetches the papers that use a term from every part and says how many
+  exist. The search repeats with the words the on-topic papers use until a round adds little. Each
+  abstract is judged part by part: a paper that misses a required part is adjacent and does not seed
+  the map, and a paper that cites the map enters only if it passes the same judgement. Everything
+  judged on topic goes into the map, not only the seeds.
+- **Scope, on the map.** Shows how the topic was read, the terms searched, how many papers name
+  every part, how many were read and how many are on topic, with a warning when a word was put
+  back, when a word could be read two ways, or when few papers are about every part.
+- **A note under the topic** when making a workspace says what to include or leave out. The
+  breadth choice now also sets the size of the map (90, 160 or 300 papers).
+- **Sub-problem sizes are counted inside the field.** A sub-problem was tied to the most common
+  word of the first query, often a method word that every field shares, so its size was counted
+  across all of science. It is now counted inside any of the words the reading names for the field.
+
+These apply to maps built from now on, with an AI key. A build makes one more workhorse call and
+judges up to 300 abstracts on the lite tier, where it judged 84.
+
 ## [0.2.5] - 2026-12-24
 
 Keep a study in Zotero, in both directions.

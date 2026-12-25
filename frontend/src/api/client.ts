@@ -101,11 +101,50 @@ export interface CustomColumn {
   question: string;
 }
 
+/** One idea a paper must be about to belong to the direction, with the terms the literature uses for it. */
+export interface ScopePart {
+  name: string;
+  terms: string[];
+  required: boolean;
+  /** True when the model's reading had dropped this word and the app put it back. */
+  restored?: boolean;
+}
+
+/** How the direction was read before it was searched. Empty for maps made without a model, or before this existed. */
+export interface Scope {
+  reading?: string;
+  parts?: ScopePart[];
+  out_of_scope?: string[];
+  ambiguity?: string;
+  field_words?: string[];
+  restored?: string[];
+}
+
+/** What the search then covered. */
+export interface SearchCheck {
+  /** Papers that name every required part in their title or abstract (OpenAlex). Null when it could not be counted. */
+  matching?: number | null;
+  found?: number;
+  judged?: number;
+  on_topic?: number;
+  adjacent?: number;
+  in_map?: number;
+  left_out?: number;
+  widened?: boolean;
+  rounds?: { found: number; judged: number; on_topic: number; new_terms: string[] }[];
+  /** For each part, the share of the on-topic papers that use one of its terms. */
+  parts?: { name: string; required: boolean; share: number }[];
+  warnings?: string[];
+  at?: string;
+}
+
 export interface WorkspaceConfig {
   max_seeds: number;
   max_nodes: number;
   year_from: number | null;
   custom_columns: CustomColumn[];
+  scope?: Scope;
+  search_check?: SearchCheck;
 }
 
 export interface JobInfo {

@@ -19,6 +19,7 @@ import {
   Star,
   X,
 } from 'lucide-react';
+import ScopeCheck from './ScopeCheck';
 import { api, type GraphData, type GraphNode } from '../api/client';
 import { BRAND, STANCE_COLORS, STANCE_LABELS, THEMES, clusterColor, type ThemeMode } from '../theme/tokens';
 import { errorMessage, openDownload, truncate } from '../lib/format';
@@ -701,6 +702,7 @@ export default function TabGraph() {
             <Download size={16} aria-hidden="true" />
             <span className="hidden sm:inline">Export</span>
           </button>
+          {workspace && <ScopeCheck workspace={workspace} />}
         </div>
 
         {filters.active && (
